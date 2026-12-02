@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
+from .course import table_rows
 from .session import GradescopeError, Session
 
 
@@ -171,3 +172,121 @@ def set_grading_options(s: Session, course_id: int, question_id: int,
     s.write('POST', f'/courses/{course_id}/questions/{question_id}/save_grading_options',
             {'question': {'id': question_id, 'scoring_type': scoring_type,
                           'floor': '1' if floor else '0', 'ceiling': '1' if ceiling else '0'}})
+
+
+# ---- renaming ----------------------------------------------------------------------
+
+_REGRADE_DATE = re.compile(
+    r'js-regradeRequest(Start|End)Date" data-object="assignment" data-value="([^"]*)"')
+_TITLE_FIELD = 'assignment[title]'
+# Table columns that move on their own while TAs grade or a regrade window
+# opens; everything else in an assignment's row must survive a rename.
+_VOLATILE = ('title', 'num_active_submissions', 'grading_progress',
+             'open_regrade_request_count', 'regrade_requests_open')
+
+
+def _date_props(edit) -> Optional[dict]:
+    return next((d for d in edit.props if 'hardDueDateEnabled' in d), None)
+
+
+def _date_fields(edit) -> list[tuple[str, str]]:
+    """Return the date fields the Settings page's date picker would submit.
+
+    The picker is a React component, so its inputs are not in the served HTML;
+    rebuild them from its props.  Undated assignments (Exam / Quiz) send none.
+    """
+    d = _date_props(edit)
+    if not d or not (d.get('releaseDate') or d.get('dueDate')):
+        return []
+    out = [('assignment[release_date_string]', d.get('releaseDate') or '')]
+    if not d.get('syncLmsDueDate'):
+        out.append(('assignment[due_date_string]', d.get('dueDate') or ''))
+    if d.get('hardDueDateEnabled'):
+        out += [('assignment[allow_late_submissions]', '1'),
+                ('assignment[hard_due_date_string]', d.get('hardDueDate') or '')]
+    return out
+
+
+def settings(s: Session, course_id: int, assignment_id: int, edit=None) -> dict:
+    """Read everything a rename must leave alone, plus the title.
+
+    Args:
+        edit (Page | None): the Settings page, if already fetched
+
+    Returns:
+        settings (dict): {title, row_title, form, dates, regrade, row}; form is the
+            Settings form's fields without title and token, dates the date
+            picker's props, regrade the regrade form's fields and window, row
+            the Assignments-page row without its volatile columns
+    """
+    base = f'/courses/{course_id}/assignments/{assignment_id}'
+    edit = edit or s.page(f'{base}/edit')
+    fields = edit.form('assignment_form')
+    titles = [v for k, v in fields if k == _TITLE_FIELD]
+    if len(titles) != 1:
+        raise GradescopeError(f'assignment {assignment_id}: Settings form has '
+                              f'{len(titles)} title fields')
+    try:
+        reg = s.page(f'{base}/regrade_requests')
+        reg_fields = [f for f in reg.form(f'edit_assignment_{assignment_id}')
+                      if f[0] != 'authenticity_token']
+        window = _REGRADE_DATE.findall(reg.html)
+    except GradescopeError:
+        reg_fields = window = None
+    row = next((r for r in table_rows(s, course_id)
+                if r.get('id') == f'assignment_{assignment_id}'), None)
+    if row is None:
+        raise GradescopeError(f'assignment {assignment_id} is not on the Assignments page')
+    return {'title': titles[0],
+            'form': [f for f in fields if f[0] not in (_TITLE_FIELD, 'authenticity_token')],
+            'dates': _date_props(edit),
+            'regrade': {'fields': reg_fields, 'window': window},
+            'row': {k: v for k, v in row.items() if k not in _VOLATILE},
+            'row_title': row.get('title')}
+
+
+def rename(s: Session, course_id: int, assignment_id: int, title: str,
+           expect: Optional[str] = None) -> None:
+    """Retitle an assignment, leaving every other setting as it is.
+
+    Resubmits the Settings page's form (the same PATCH its Save button sends)
+    with each field as served and only the title replaced, then reads the
+    assignment back.  Works for Exam / Quiz, online and programming
+    assignments, version-set members included.
+
+    Args:
+        title (str): the new title
+        expect (str | None): refuse unless the current title is exactly this
+
+    Raises:
+        ValueError: empty title, current title is not expect, or already title
+        GradescopeError: Gradescope re-showed the form, the title did not take,
+            or any other setting, date, regrade window or the publish state
+            differs on read-back
+    """
+    if not title.strip():
+        raise ValueError('new title is empty')
+    base = f'/courses/{course_id}/assignments/{assignment_id}'
+    edit = s.page(f'{base}/edit')
+    before = settings(s, course_id, assignment_id, edit)
+    if expect is not None and before['title'] != expect:
+        raise ValueError(f'assignment {assignment_id} is titled {before["title"]!r}, '
+                         f'not {expect!r}')
+    if before['title'] == title:
+        raise ValueError(f'assignment {assignment_id} is already titled {title!r}')
+    data = [(k, title if k == _TITLE_FIELD else v) for k, v in edit.form('assignment_form')]
+    data += _date_fields(edit)
+    r = s.request('POST', base, data=data, headers={'Referer': s.url(f'{base}/edit')},
+                  allow_redirects=False)
+    if r.status_code not in (301, 302, 303):
+        raise GradescopeError(f'rename assignment {assignment_id}: HTTP {r.status_code} '
+                              '(Gradescope re-shows the form on errors)')
+    after = settings(s, course_id, assignment_id)
+    if after['title'] != title or after['row_title'] != title:
+        raise GradescopeError(f'rename assignment {assignment_id}: title reads back as '
+                              f'{after["title"]!r} / {after["row_title"]!r}, not {title!r}')
+    changed = [k for k in ('form', 'dates', 'regrade', 'row') if before[k] != after[k]]
+    if changed:
+        detail = '; '.join(f'{k}: {before[k]!r} -> {after[k]!r}' for k in changed)
+        raise GradescopeError(f'rename assignment {assignment_id}: title changed, but so did '
+                              f'{", ".join(changed)}.  Restore by hand: {detail}')

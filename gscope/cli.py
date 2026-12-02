@@ -122,6 +122,25 @@ def cmd_assignment_delete(args):
     print(f'deleted assignment {a.id}: {a.title}')
 
 
+def cmd_rename(args):
+    s = _session(args)
+    pairs = course.read_rename_map(args.map)
+    if not pairs:
+        raise ValueError(f'{args.map}: no renames in it')
+    plan = course.plan_renames(s, args.course, pairs)
+    for r in plan:
+        where = f'  [{r.version_set}, {r.version_name}]' if r.version_set else ''
+        print(f'{r.id:>9}  {r.old} -> {r.new}{where}')
+    if not args.apply:
+        print(f'\ndry run: would rename {len(plan)} assignments; rerun with --apply')
+        return
+    print()
+    for r in plan:
+        assignment.rename(s, args.course, r.id, r.new, expect=r.old)
+        print(f'renamed {r.id}: {r.new} (read back; nothing else changed)')
+    print(f'\nrenamed {len(plan)} assignments')
+
+
 def cmd_outline_show(args):
     cur = outline.current(_session(args), args.course, args.assignment)
     print(json.dumps({'id_regions': cur['assignment'].get('id_regions'),
@@ -275,6 +294,12 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('--confirm', metavar='TITLE', help="the assignment's exact title")
     a.add_argument('--apply', action='store_true')
     a.set_defaults(func=cmd_assignment_delete)
+
+    a = sub.add_parser('rename', help='retitle assignments from an old<TAB>new map (dry run unless --apply)')
+    a.add_argument('course', type=int)
+    a.add_argument('map', help='tsv: old title, tab, new title; one per line')
+    a.add_argument('--apply', action='store_true', help='rename, one at a time, reading each back')
+    a.set_defaults(func=cmd_rename)
 
     g = sub.add_parser('outline', help='show, guess or save outlines').add_subparsers(dest='ocmd', required=True)
     a = g.add_parser('show', help="an assignment's outline and name/SID regions, as JSON")

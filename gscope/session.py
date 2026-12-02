@@ -12,6 +12,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
@@ -73,6 +74,103 @@ class Page:
             if all(k in d for k in keys):
                 return d
         raise GradescopeError(f'{self.url}: no page data with keys {keys}')
+
+    def form(self, form_id: str) -> list[tuple[str, str]]:
+        """Return the fields a browser would submit from the form with this id.
+
+        Successful controls only, in document order: no disabled fields, file
+        inputs or buttons; checkboxes and radios only when checked; a select's
+        selected options (else its first).  Duplicate names are kept, so a Rails
+        checkbox reads as its hidden "0" followed by "1" when checked.
+
+        Raises:
+            GradescopeError: the page has no form with this id
+        """
+        p = _FormParser(form_id)
+        p.feed(self.html)
+        p.close()
+        if not p.found:
+            raise GradescopeError(f'{self.url}: no form with id {form_id!r}')
+        return p.fields
+
+
+class _FormParser(HTMLParser):
+    """Collect the successful controls of one form; see Page.form."""
+
+    def __init__(self, form_id: str):
+        super().__init__(convert_charrefs=True)
+        self.form_id = form_id
+        self.found = False
+        self.inside = False
+        self.fields: list[tuple[str, str]] = []
+        self._select: Optional[dict] = None
+        self._option: Optional[dict] = None
+        self._textarea: Optional[list] = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == 'form':
+            self.inside = a.get('id') == self.form_id
+            self.found |= self.inside
+            return
+        if not self.inside:
+            return
+        name = a.get('name')
+        off = 'disabled' in a
+        if tag == 'input' and name and not off:
+            kind = (a.get('type') or 'text').lower()
+            if kind in ('submit', 'button', 'image', 'reset', 'file'):
+                return
+            if kind in ('checkbox', 'radio') and 'checked' not in a:
+                return
+            default = 'on' if kind in ('checkbox', 'radio') else ''
+            self.fields.append((name, a.get('value') or default))
+        elif tag == 'textarea':
+            self._textarea = [name, off, []]
+        elif tag == 'select':
+            self._select = {'name': name, 'off': off, 'first': None, 'picked': []}
+        elif tag == 'option' and self._select is not None:
+            self._option = {'value': a.get('value'), 'selected': 'selected' in a,
+                            'text': []}
+
+    def handle_data(self, data):
+        if self._textarea is not None:
+            self._textarea[2].append(data)
+        elif self._option is not None:
+            self._option['text'].append(data)
+
+    def _end_option(self):
+        o, self._option = self._option, None
+        if o is None:
+            return
+        value = o['value'] if o['value'] is not None else ''.join(o['text']).strip()
+        if self._select['first'] is None:
+            self._select['first'] = value
+        if o['selected']:
+            self._select['picked'].append(value)
+
+    def handle_endtag(self, tag):
+        if tag == 'form':
+            self.inside = False
+        elif tag == 'textarea' and self._textarea is not None:
+            name, off, text = self._textarea
+            self._textarea = None
+            # Browsers drop one newline right after <textarea>.
+            value = ''.join(text)
+            if value.startswith('\n'):
+                value = value[1:]
+            if name and not off:
+                self.fields.append((name, value))
+        elif tag in ('option', 'select') and self._select is not None:
+            self._end_option()
+            if tag == 'select':
+                sel, self._select = self._select, None
+                picked = sel['picked'] or ([sel['first']] if sel['first'] is not None else [])
+                if sel['name'] and not sel['off']:
+                    self.fields += [(sel['name'], v) for v in picked]
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
 
 
 def parse_cookie_string(text: str) -> dict[str, str]:

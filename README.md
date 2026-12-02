@@ -66,6 +66,7 @@ cookie stops working.  Accounts with a Gradescope password can also use
     gscope rubric to-json RUBRIC.md --map MAP [-o SPEC.json]
     gscope assignment create COURSE TITLE TEMPLATE.pdf [--apply]
     gscope assignment delete COURSE ASSIGNMENT --confirm TITLE --apply
+    gscope rename COURSE MAP.tsv [--apply]
     gscope outline show COURSE ASSIGNMENT
     gscope outline guess TEMPLATE.pdf --parts "i:7,ii:7,iii:6" [-o OUTLINE.json]
     gscope outline push COURSE ASSIGNMENT OUTLINE.json [--replace] [--apply]
@@ -114,6 +115,20 @@ The map says where each section goes, as `[assignment id, question id]`:
 ```
 
 Sections the map doesn't mention, such as TA notes, are ignored.
+
+### Renaming assignments
+
+`gscope rename` retitles assignments from a map of `old<TAB>new` lines (blank
+lines and `#` comments are skipped).  Old titles are matched exactly against
+the course's Assignments page, so version-set members count too.  It refuses
+the whole map if an old title is missing or on two assignments, or if a new
+title is already in the course.  Without `--apply` it prints each id and
+`old -> new`.
+
+Each rename resubmits the assignment's Settings form unchanged except for the
+title, then reads the assignment back.  It stops with an error if the title
+did not take, or if any other setting, date, regrade window or the publish
+state changed.
 
 ### Setting up a scanned quiz
 
@@ -190,6 +205,7 @@ rubric.delete_items(s, course_id, question_id, [item.id])
 | Question tree, outline (read) | done |
 | Rubric items: create, update, delete, push spec | done |
 | Creating and deleting assignments, outline editing, uploading scans, matching | done |
+| Renaming assignments | done |
 | Applying grades from a reviewed file | planned |
 | `gscope-cli[pset]`: outlines and rubrics from [pset](https://github.com/matthigger/pset) LaTeX problems | reserved, not built |
 

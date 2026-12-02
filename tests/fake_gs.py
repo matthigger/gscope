@@ -24,6 +24,14 @@ def page(title, *blobs):
             + ''.join(props_attr(b) for b in blobs) + '</body></html>')
 
 
+class Form(dict):
+    """A form-encoded body: the last value per name, as Rails reads it, plus every pair."""
+
+    def __init__(self, pairs):
+        super().__init__(pairs)
+        self.pairs = list(pairs)
+
+
 class Resp:
     def __init__(self, url, status=200, text='', history=(), headers=None):
         self.url, self.status_code, self.text = url, status, text
@@ -53,7 +61,15 @@ def default_state():
                       'parent_id': 32, 'type': 'FreeResponseQuestion', 'children': None},
                      {'id': 34, 'title': '2.2', 'weight': '4.0', 'scoring_type': 'positive',
                       'parent_id': 32, 'type': 'FreeResponseQuestion', 'children': None}]}]},
+            # A version-set member the dashboard leaves out, as it does older ones.
+            23: {'course': 11, 'title': 'quiz0b_q1', 'questions': [], 'container': 41,
+                 'version_name': 'Version B', 'dashboard': False},
+            # A dated (online) assignment, also off the dashboard.
+            24: {'course': 11, 'title': 'hw1_survey', 'questions': [], 'dashboard': False,
+                 'type': 'OnlineAssignment',
+                 'dates': {'releaseDate': '2026-09-18T08:14', 'dueDate': '2026-09-29T23:59'}},
         },
+        'containers': {41: {'course': 11, 'title': 'quiz0_q1'}},
         'items': [],            # rubric item dicts, as Gradescope returns them
         'next_id': 1000,
         'batches': [],          # {id, assignment, filename, pages}
@@ -78,6 +94,8 @@ class FakeGradescope:
     def request(self, method, url, data=None, headers=None, files=None, **kw):
         path = urlparse(url).path
         body = json.loads(data) if isinstance(data, str) and data else data
+        if isinstance(data, (list, tuple)):
+            body = Form(data)
         if files:
             body = {**(body or {}), **{k: (v[0], v[1].read()) for k, v in files.items()}}
         self.calls.append((method, path, body, headers or {}))
@@ -102,7 +120,9 @@ class FakeGradescope:
             (r'/courses/(\d+)/assignments/(\d+)/outline/edit', ('GET', self.outline_page)),
             (r'/courses/(\d+)/assignments', ('GET', self.assignments_page)),
             (r'/courses/(\d+)/assignments', ('POST', self.create_assignment)),
-            (r'/courses/(\d+)/assignments/(\d+)', ('POST', self.delete_assignment)),
+            (r'/courses/(\d+)/assignments/(\d+)', ('POST', self.assignment_post)),
+            (r'/courses/(\d+)/assignments/(\d+)/edit', ('GET', self.edit_page)),
+            (r'/courses/(\d+)/assignments/(\d+)/regrade_requests', ('GET', self.regrade_page)),
             (r'/courses/(\d+)/assignments/(\d+)/outline/', ('PATCH', self.save_outline)),
             (r'/courses/(\d+)/questions/(\d+)/save_grading_options', ('POST', self.grading_options)),
             (r'/courses/(\d+)/assignments/(\d+)/submission_batches', ('GET', self.batches)),
@@ -131,7 +151,8 @@ class FakeGradescope:
         rows = [{'type': 'assignment', 'id': f'assignment_{aid}', 'title': a['title'],
                  'url': f'/courses/{cid}/assignments/{aid}', 'total_points': '20.0',
                  'num_active_submissions': 7, 'grading_progress': 0.0, 'is_published': False}
-                for aid, a in self.state['assignments'].items() if a['course'] == int(cid)]
+                for aid, a in self.state['assignments'].items()
+                if a['course'] == int(cid) and a.get('dashboard', True)]
         return Resp(url, 200, page('Dashboard', {'table_data': rows, 'course_dashboard': True}))
 
     def roster(self, url, body, cid):
@@ -161,7 +182,70 @@ class FakeGradescope:
             'outline': a['questions'], 'has_submissions_and_students': has}))
 
     def assignments_page(self, url, body, cid):
-        return Resp(url, 200, page('Assignments'))
+        rows = [{'type': 'assignment_container', 'id': f'assignment_container_{k}', 'title': c['title'],
+                 'url': f'/courses/{cid}/assignment_containers/{k}', 'is_published': True}
+                for k, c in self.state.get('containers', {}).items() if c['course'] == int(cid)]
+        for aid, a in self.state['assignments'].items():
+            if a['course'] != int(cid):
+                continue
+            k = a.get('container')
+            rows.append({'type': 'assignment', 'id': f'assignment_{aid}', 'title': a['title'],
+                         'container_id': k, 'version_name': a.get('version_name'),
+                         'is_versioned_assignment': k is not None,
+                         'parent_id': f'assignment_container_{k}' if k else None,
+                         'url': f'/courses/{cid}/assignments/{aid}', 'total_points': '20.0',
+                         'num_active_submissions': 7, 'grading_progress': 0.0,
+                         'is_published': a.get('published', False),
+                         'submission_window': {'release_date': (a.get('dates') or {}).get('releaseDate')}})
+        return Resp(url, 200, page('Assignments', {'table_data': rows}))
+
+    def _settings(self, a):
+        return a.setdefault('settings', {'submissions_anonymized': '0', 'rubric_locking_setting': 'all_edit',
+                                         'ignored_files': '*.pyc', 'autograder_timeout': '600'})
+
+    def edit_page(self, url, body, cid, aid):
+        """The Settings page: a Rails form, plus the date picker's React props."""
+        a = self.state['assignments'][int(aid)]
+        st = self._settings(a)
+        esc = lambda x: html.escape(x, quote=True)
+        on = lambda x: ' checked="checked"' if x else ''
+        radios = ''.join(f'<input type="radio" value="{v}"{on(st["rubric_locking_setting"] == v)} '
+                         f'name="assignment[rubric_locking_setting]" />'
+                         for v in ('all_edit', 'instructor_edit', 'no_edit'))
+        opts = ''.join(f'<option{" selected=\"selected\"" if st["autograder_timeout"] == v else ""} '
+                       f'value="{v}">{v} s</option>' for v in ('600', '1200'))
+        dates = {'hardDueDateEnabled': False, 'syncLmsDueDate': False, **(a.get('dates') or {})}
+        form = (f'<form class="form js-assignmentForm" id="assignment_form" action="/courses/{cid}/assignments/{aid}" '
+                'method="post"><input name="utf8" type="hidden" value="&#x2713;" />'
+                '<input type="hidden" name="_method" value="patch" />'
+                f'<input type="hidden" name="authenticity_token" value="{CSRF}" />'
+                f'<input type="hidden" name="assignment[type]" value="{a.get("type", "PDFAssignment")}" />'
+                '<input name="template_pdf" type="file" />'
+                f'<input type="text" value="{esc(a["title"])}" name="assignment[title]" id="assignment_title" />'
+                '<input name="assignment[submissions_anonymized]" type="hidden" value="0" />'
+                f'<input type="checkbox" value="1"{on(st["submissions_anonymized"] == "1")} '
+                'name="assignment[submissions_anonymized]" />'
+                '<input type="number" disabled="disabled" name="assignment[time_limit_in_minutes]" />'
+                + radios +
+                f'<textarea name="assignment[ignored_files]">\n{esc(st["ignored_files"])}</textarea>'
+                f'<select name="assignment[autograder_timeout]">{opts}</select>'
+                + props_attr(dates).replace('<div ', '<div data-react-class="SetupDueDateFormGroup" ')
+                + '</form><button form="assignment_form" type="submit">Save</button>')
+        return Resp(url, 200, page('Assignment Settings').replace('</body>', form + '</body>'))
+
+    def regrade_page(self, url, body, cid, aid):
+        a = self.state['assignments'][int(aid)]
+        rg = a.setdefault('regrade', {'enabled': True, 'start': '', 'end': '2026-12-16T23:59'})
+        form = (f'<form class="edit_assignment" id="edit_assignment_{aid}" action="/courses/{cid}/assignments/{aid}" '
+                f'method="post"><input type="hidden" name="_method" value="patch" />'
+                f'<input type="hidden" name="authenticity_token" value="{CSRF}" />'
+                '<input name="assignment[regrades_enabled]" type="hidden" value="0" />'
+                '<input type="checkbox" value="1"' + (' checked="checked"' if rg['enabled'] else '')
+                + ' name="assignment[regrades_enabled]" />'
+                f'<div class="js-regradeRequestStartDate" data-object="assignment" data-value="{rg["start"]}"></div>'
+                f'<div class="js-regradeRequestEndDate" data-object="assignment" data-value="{rg["end"]}"></div>'
+                '<input type="submit" name="commit" value="Save" /></form>')
+        return Resp(url, 200, page('Regrade Requests').replace('</body>', form + '</body>'))
 
     def _new_id(self):
         self.state['next_id'] += 1
@@ -198,11 +282,33 @@ class FakeGradescope:
                                           'questions': [], 'template': body['template_pdf'][0]}
         return Resp(url, 302, '', headers={'Location': f'https://www.gradescope.com/courses/{cid}/assignments/{aid}/outline/edit'})
 
-    def delete_assignment(self, url, body, cid, aid):
+    def assignment_post(self, url, body, cid, aid):
+        if body.get('_method') == 'patch':
+            return self.update_assignment(url, body, cid, aid)
         if body.get('_method') != 'delete':
             return Resp(url, 404)
         del self.state['assignments'][int(aid)]
         return Resp(url, 302, '', headers={'Location': f'/courses/{cid}/assignments'})
+
+    def update_assignment(self, url, body, cid, aid):
+        """Rails update: fields present are saved; a dated assignment's date strings are
+        read as sent, so leaving them out clears the dates."""
+        a = self.state['assignments'][int(aid)]
+        if not body.get('assignment[title]'):
+            return Resp(url, 200, page('Assignment Settings'))
+        if not self.state.get('ignore_title'):
+            a['title'] = body['assignment[title]']
+        st = self._settings(a)
+        for k, v in body.items():
+            m = re.fullmatch(r'assignment\[(\w+)\]', k)
+            if m and m.group(1) in st:
+                st[m.group(1)] = v
+        if a.get('dates'):
+            a['dates']['releaseDate'] = body.get('assignment[release_date_string]')
+            a['dates']['dueDate'] = body.get('assignment[due_date_string]')
+        if self.state.get('on_patch'):
+            self.state['on_patch'](a)
+        return Resp(url, 302, '', headers={'Location': f'/courses/{cid}/assignments/{aid}/edit'})
 
     def save_outline(self, url, body, cid, aid):
         a = self.state['assignments'][int(aid)]
