@@ -95,8 +95,14 @@ def cmd_evaluations(args):
     csvs = assignment.export_evaluations(_session(args), args.course,
                                          args.assignment)
     os.makedirs(args.output, exist_ok=True)
+    root = os.path.realpath(args.output)
     for name, rows in csvs.items():
         path = os.path.join(args.output, name)
+        real = os.path.realpath(path)
+        if (assignment._member_name(name) != name
+                or os.path.dirname(real) != root):
+            raise GradescopeError(f'refusing to write {name!r}: not a plain '
+                                  f'file name inside {args.output}')
         with open(path, 'w', newline='', encoding='utf-8') as f:
             csv.writer(f).writerows(rows)
         n = sum(1 for r in rows[1:] if len(r) > 1 and r[1].isdigit())

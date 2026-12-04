@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import re
 import zipfile
 from dataclasses import dataclass, field
@@ -414,9 +415,26 @@ def export_evaluations(s: Session, course_id: int,
         raise GradescopeError(f'GET {path}: not a zip file') from None
     out = {}
     with z:
-        for name in z.namelist():
-            if name.endswith('.csv'):
-                text = z.read(name).decode('utf-8-sig')
-                out[name.rsplit('/', 1)[-1]] = list(
-                    csv.reader(io.StringIO(text)))
+        for member in z.namelist():
+            name = _member_name(member)
+            if name is None or not name.lower().endswith('.csv'):
+                continue
+            if name in out:
+                raise GradescopeError(f'GET {path}: two files named {name!r}'
+                                      ' in the zip')
+            text = z.read(member).decode('utf-8-sig')
+            out[name] = list(csv.reader(io.StringIO(text)))
     return out
+
+
+def _member_name(member: str) -> Optional[str]:
+    """Return a zip member's base file name, or None if it is unsafe.
+
+    The name becomes a file name on disk (gscope evaluations), so any
+    directory part, with either slash, is dropped, and a name left empty,
+    '.', '..' or holding a drive letter (':') is refused.
+    """
+    name = os.path.basename(member.replace('\\', '/'))
+    if name in ('', '.', '..') or ':' in name:
+        return None
+    return name

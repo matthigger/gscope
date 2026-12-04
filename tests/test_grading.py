@@ -76,3 +76,58 @@ def test_cli_evaluations_writes_csvs(cli, tmp_path, capsys):
     assert '1_Bayes.csv: 2 submissions' in capsys.readouterr().out
     rows = list(csv.reader(open(out / '1_Bayes.csv', encoding='utf-8')))
     assert rows[2][:2] == ['702', '802']
+
+
+# ---- unsafe zip member names --------------------------------------------
+
+def zip_of(names):
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        for n in names:
+            z.writestr(n, 'Assignment Submission ID,Question Submission ID\n')
+    return buf.getvalue()
+
+
+@pytest.fixture
+def serve_zip(gs, monkeypatch):
+    def serve(names):
+        body = zip_of(names)
+        monkeypatch.setattr(gs, 'export_evaluations',
+                            lambda url, b, c, a: Resp(url, 200,
+                                                      content=body))
+    return serve
+
+
+@pytest.mark.parametrize('member,name', [
+    ('../evil.csv', 'evil.csv'), ('a/../../x.csv', 'x.csv'),
+    ('C:\\x.csv', 'x.csv'), ('/abs/y.csv', 'y.csv'), ('dir\\z.csv', 'z.csv')])
+def test_export_evaluations_keeps_only_the_base_name(s, serve_zip, member,
+                                                      name):
+    serve_zip([member])
+    assert list(assignment.export_evaluations(s, 11, 21)) == [name]
+
+
+def test_export_evaluations_skips_unsafe_names(s, serve_zip):
+    serve_zip(['C:x.csv', 'a/..', 'ok.csv'])
+    assert list(assignment.export_evaluations(s, 11, 21)) == ['ok.csv']
+
+
+def test_export_evaluations_refuses_duplicate_base_names(s, serve_zip):
+    serve_zip(['a/1_Q.csv', 'b/1_Q.csv'])
+    with pytest.raises(GradescopeError, match="two files named '1_Q.csv'"):
+        assignment.export_evaluations(s, 11, 21)
+
+
+@pytest.mark.parametrize('name', ['../evil.csv', 'a/../../x.csv',
+                                  'C:\\x.csv'])
+def test_cli_evaluations_refuses_to_write_outside_dir(cli, tmp_path,
+                                                      monkeypatch, capsys,
+                                                      name):
+    monkeypatch.setattr(assignment, 'export_evaluations',
+                        lambda s, c, a: {name: [['x']]})
+    out = tmp_path / 'eval'
+    assert main(['evaluations', '11', '21', '-o', str(out)]) == 1
+    assert 'refusing to write' in capsys.readouterr().err
+    assert list(tmp_path.rglob('*.csv')) == []
