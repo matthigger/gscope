@@ -122,6 +122,21 @@ def cmd_assignment_delete(args):
     print(f'deleted assignment {a.id}: {a.title}')
 
 
+def cmd_version_set(args):
+    s = _session(args)
+    members = course.plan_version_set(s, args.course, args.title,
+                                      args.assignment)
+    for a in members:
+        print(f'{a.id:>9}  {a.title}')
+    if not args.apply:
+        print(f'\ndry run: would group {len(members)} assignments into '
+              f'version set {args.title!r}; rerun with --apply')
+        return
+    v = course.create_version_set(s, args.course, args.title, args.assignment)
+    print(f'\ncreated version set {v.id}: {v.title} '
+          f'({len(v.assignment_ids)} assignments, read back)')
+
+
 def cmd_rename(args):
     s = _session(args)
     pairs = course.read_rename_map(args.map)
@@ -281,7 +296,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('-o', '--output')
     a.set_defaults(func=cmd_rubric_to_json)
 
-    g = sub.add_parser('assignment', help='create or delete assignments').add_subparsers(dest='acmd', required=True)
+    g = sub.add_parser('assignment', help='create, delete or group assignments').add_subparsers(dest='acmd', required=True)
     a = g.add_parser('create', help='create an "Exam / Quiz" assignment from a template PDF')
     a.add_argument('course', type=int)
     a.add_argument('title')
@@ -294,6 +309,14 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('--confirm', metavar='TITLE', help="the assignment's exact title")
     a.add_argument('--apply', action='store_true')
     a.set_defaults(func=cmd_assignment_delete)
+
+    a = g.add_parser('version-set',
+                     help='group assignments into an Exam Version Set')
+    a.add_argument('course', type=int)
+    a.add_argument('title', help="the set's title")
+    a.add_argument('assignment', type=int, nargs='+')
+    a.add_argument('--apply', action='store_true')
+    a.set_defaults(func=cmd_version_set)
 
     a = sub.add_parser('rename', help='retitle assignments from an old<TAB>new map (dry run unless --apply)')
     a.add_argument('course', type=int)

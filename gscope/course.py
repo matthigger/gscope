@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from .session import Session
+from .session import GradescopeError, Session
 
 _COURSE_BOX = re.compile(
     r'<a[^>]*class="courseBox[^"]*"[^>]*href="/courses/(\d+)"[^>]*>(.*?)</a>', re.S)
@@ -113,6 +113,78 @@ def assignment_table(s: Session, course_id: int) -> tuple[list[AssignmentInfo], 
         if a.container_id in by_id:
             by_id[a.container_id].assignment_ids.append(a.id)
     return infos, sets
+
+
+def plan_version_set(s: Session, course_id: int, title: str,
+                     assignment_ids: list[int]) -> list[AssignmentInfo]:
+    """Check a new Exam Version Set can be made; write nothing.
+
+    Args:
+        title (str): the set's title, not already a set in the course
+        assignment_ids (list[int]): members, each in the course and in no
+            set yet
+
+    Returns:
+        members (list[AssignmentInfo]): the assignments, in the order given
+
+    Raises:
+        ValueError: every problem at once: empty title or id list, an id
+            listed twice, not in the course or already in a set, or a set
+            with this title already
+    """
+    ids = [int(a) for a in assignment_ids]
+    infos, sets = assignment_table(s, course_id)
+    by_id = {a.id: a for a in infos}
+    set_title = {v.id: v.title for v in sets}
+    bad = []
+    if not title.strip():
+        bad.append('title is empty')
+    if not ids:
+        bad.append('no assignments given')
+    if title in set_title.values():
+        bad.append(f'a version set titled {title!r} already exists')
+    for aid in dict.fromkeys(ids):
+        a = by_id.get(aid)
+        if ids.count(aid) > 1:
+            bad.append(f'assignment {aid} is listed {ids.count(aid)} times')
+        if a is None:
+            bad.append(f'assignment {aid} is not in course {course_id}')
+        elif a.container_id is not None:
+            bad.append(f'assignment {aid} ({a.title}) is already in set '
+                       f'{set_title.get(a.container_id, a.container_id)!r}')
+    if bad:
+        raise ValueError('refusing to create the version set:\n  '
+                         + '\n  '.join(bad))
+    return [by_id[a] for a in ids]
+
+
+def create_version_set(s: Session, course_id: int, title: str,
+                       assignment_ids: list[int]) -> VersionSet:
+    """Group assignments into a new Exam Version Set, then read it back.
+
+    Sends the JSON POST the Assignments page sends; Gradescope stores the
+    set as an assignment_container.  Arguments as plan_version_set.
+
+    Returns:
+        version_set (VersionSet): the set as read back
+
+    Raises:
+        ValueError: see plan_version_set; nothing is written
+        GradescopeError: Gradescope refused, or the set reads back with
+            other members (or not at all)
+    """
+    ids = [a.id for a in plan_version_set(s, course_id, title,
+                                          assignment_ids)]
+    s.write('POST', f'/courses/{course_id}/assignment_containers',
+            {'title': title, 'assignment_ids': ids},
+            referer=f'/courses/{course_id}/assignments')
+    _, sets = assignment_table(s, course_id)
+    hits = [v for v in sets if v.title == title]
+    if len(hits) != 1 or sorted(hits[0].assignment_ids) != sorted(ids):
+        got = [sorted(v.assignment_ids) for v in hits]
+        raise GradescopeError(f'version set {title!r}: reads back as {got}, '
+                              f'not {sorted(ids)}')
+    return hits[0]
 
 
 def read_rename_map(path) -> list[tuple[str, str]]:

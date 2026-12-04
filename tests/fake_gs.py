@@ -119,6 +119,7 @@ class FakeGradescope:
             (r'/courses/(\d+)/assignments/(\d+)/rubric/edit', ('GET', self.rubric_page)),
             (r'/courses/(\d+)/assignments/(\d+)/outline/edit', ('GET', self.outline_page)),
             (r'/courses/(\d+)/assignments', ('GET', self.assignments_page)),
+            (r'/courses/(\d+)/assignment_containers', ('POST', self.create_container)),
             (r'/courses/(\d+)/assignments', ('POST', self.create_assignment)),
             (r'/courses/(\d+)/assignments/(\d+)', ('POST', self.assignment_post)),
             (r'/courses/(\d+)/assignments/(\d+)/edit', ('GET', self.edit_page)),
@@ -281,6 +282,19 @@ class FakeGradescope:
         self.state['assignments'][aid] = {'course': int(cid), 'title': body['assignment[title]'],
                                           'questions': [], 'template': body['template_pdf'][0]}
         return Resp(url, 302, '', headers={'Location': f'https://www.gradescope.com/courses/{cid}/assignments/{aid}/outline/edit'})
+
+    def create_container(self, url, body, cid):
+        """JSON only: a form-encoded body 422s, as on Gradescope."""
+        if not isinstance(body, dict) or not isinstance(body.get('assignment_ids'), list):
+            return Resp(url, 422, '{"error":"assignment_ids is not a valid array"}')
+        k = self._new_id()
+        self.state['containers'][k] = {'course': int(cid), 'title': body['title']}
+        ids = body['assignment_ids']
+        if self.state.get('on_container'):
+            ids = self.state['on_container'](ids)
+        for aid in ids:
+            self.state['assignments'][int(aid)]['container'] = k
+        return Resp(url, 200, '{}')
 
     def assignment_post(self, url, body, cid, aid):
         if body.get('_method') == 'patch':

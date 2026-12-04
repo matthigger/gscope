@@ -66,6 +66,7 @@ cookie stops working.  Accounts with a Gradescope password can also use
     gscope rubric to-json RUBRIC.md --map MAP [-o SPEC.json]
     gscope assignment create COURSE TITLE TEMPLATE.pdf [--apply]
     gscope assignment delete COURSE ASSIGNMENT --confirm TITLE --apply
+    gscope assignment version-set COURSE TITLE ASSIGNMENT... [--apply]
     gscope rename COURSE MAP.tsv [--apply]
     gscope outline show COURSE ASSIGNMENT
     gscope outline guess TEMPLATE.pdf --parts "i:7,ii:7,iii:6" [-o OUTLINE.json]
@@ -129,6 +130,14 @@ Each rename resubmits the assignment's Settings form unchanged except for the
 title, then reads the assignment back.  It stops with an error if the title
 did not take, or if any other setting, date, regrade window or the publish
 state changed.
+
+### Version sets
+
+`gscope assignment version-set` groups assignments into a new Exam Version
+Set, as the Assignments page does.  It refuses a title that is already a
+set, and any assignment that is not in the course or is already in a set.
+After creating the set it reads the Assignments page back and checks the
+members.
 
 ### Setting up a scanned quiz
 
