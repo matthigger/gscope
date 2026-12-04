@@ -83,6 +83,26 @@ def cmd_rubric_push(args):
     print(f'\ncreated {n} items on {len(todo)} questions; read back and verified')
 
 
+def cmd_rubric_edit(args):
+    if args.text is None and args.points is None:
+        raise ValueError('give --text, --points, or both')
+    s = _session(args)
+    a = assignment.load(s, args.course, args.assignment)
+    q, it = rubric.find_item(a, args.item)
+    old = rubric.weight_to_points(it.weight, q.scoring_type)
+    text = it.description if args.text is None else args.text
+    pts = old if args.points is None else args.points
+    print(f'question {q.id}, item {it.id}:\n'
+          f'  now  {old:+g}  {it.description}\n'
+          f'  new  {pts:+g}  {text}')
+    if not args.apply:
+        print('\ndry run; rerun with --apply')
+        return
+    rubric.edit_item(s, args.course, args.assignment, args.item, args.text,
+                     args.points)
+    print('\nsaved; read back and verified')
+
+
 def cmd_roster(args):
     _write_csv(course.roster(_session(args), args.course),
                open(args.output, 'w', newline='') if args.output else sys.stdout)
@@ -444,7 +464,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('assignment', type=int)
     a.set_defaults(func=cmd_questions)
 
-    r = sub.add_parser('rubric', help='show or push rubrics').add_subparsers(dest='rcmd', required=True)
+    r = sub.add_parser('rubric', help='show, push or edit rubrics').add_subparsers(dest='rcmd', required=True)
     a = r.add_parser('show', help="print an assignment's rubric items, as signed points")
     a.add_argument('course', type=int)
     a.add_argument('assignment', type=int)
@@ -454,6 +474,16 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('--map', help='for a .md spec: json mapping its headings to ids')
     a.add_argument('--apply', action='store_true', help='actually create the items')
     a.set_defaults(func=cmd_rubric_push)
+    a = r.add_parser('edit', help="change one rubric item's text or points "
+                     '(dry run unless --apply)')
+    a.add_argument('course', type=int)
+    a.add_argument('assignment', type=int)
+    a.add_argument('item', type=int, help='rubric item id (rubric show)')
+    a.add_argument('--text', help='new description')
+    a.add_argument('--points', type=float,
+                   help='new signed points, e.g. -8 takes off 8')
+    a.add_argument('--apply', action='store_true')
+    a.set_defaults(func=cmd_rubric_edit)
     a = r.add_parser('to-json', help='convert a rubric .md and its map to a .json spec')
     a.add_argument('doc')
     a.add_argument('--map', required=True)
@@ -636,6 +666,9 @@ def main(argv=None) -> int:
         return 1
     except (GradescopeError, ValueError) as e:
         print(f'gscope: {e}', file=sys.stderr)
+        return 1
+    except KeyError as e:
+        print(f'gscope: {e.args[0] if e.args else e}', file=sys.stderr)
         return 1
     return 0
 

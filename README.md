@@ -64,6 +64,7 @@ cookie stops working.  Accounts with a Gradescope password can also use
     gscope rubric show COURSE ASSIGNMENT   # rubric items, as signed points
     gscope rubric push SPEC [--map MAP] [--apply]
     gscope rubric to-json RUBRIC.md --map MAP [-o SPEC.json]
+    gscope rubric edit COURSE ASSIGNMENT ITEM [--text T] [--points P] [--apply]
     gscope assignment create COURSE TITLE TEMPLATE.pdf [--apply]
     gscope assignment delete COURSE ASSIGNMENT --confirm TITLE --apply
     gscope assignment version-set COURSE TITLE ASSIGNMENT... [--apply]
@@ -121,6 +122,9 @@ The map says where each section goes, as `[assignment id, question id]`:
 ```
 
 Sections the map doesn't mention, such as TA notes, are ignored.
+
+`rubric edit` changes one live item's text or signed points (item ids are
+in `rubric show`), then reads it back.
 
 ### Renaming assignments
 

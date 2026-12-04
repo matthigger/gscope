@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from gscope import GradescopeError, Session, assignment, grading
+from gscope import GradescopeError, Session, assignment, grading, rubric
 from gscope.cli import main
 
 from fake_gs import FakeGradescope, Resp
@@ -251,3 +251,53 @@ def test_cli_grade_save(gs, cli, capsys):
     assert main(['grade', 'save', '11', '31', '801', '--items', '5',
                  '--apply']) == 1
     assert 'no rubric items [5]' in capsys.readouterr().err
+
+
+# ---- rubric item edits ----------------------------------------------------
+
+def test_edit_item_text_and_points_read_back(gs, s):
+    it = rubric.edit_item(s, 11, 21, 62, 'Sign wrong (one place).', -3)
+    (call,) = gs.writes()
+    assert call[1] == '/courses/11/questions/31/rubric/update_entries'
+    assert call[2]['rubric_items'] == {
+        '62': {'description': 'Sign wrong (one place).', 'weight': 3.0}}
+    assert (it.description, it.weight) == ('Sign wrong (one place).', 3.0)
+
+
+def test_edit_item_keeps_what_is_not_given(gs, s):
+    assert rubric.edit_item(s, 11, 21, 63, points=-6).description == \
+        'Sign wrong.'
+    assert rubric.edit_item(s, 11, 21, 63, points=-6).weight == 6.0
+    assert len(gs.writes()) == 1
+
+
+@pytest.mark.parametrize('kw,err', [
+    ({}, ValueError), ({'description': ' '}, ValueError)])
+def test_edit_item_refusals(gs, s, kw, err):
+    with pytest.raises(err):
+        rubric.edit_item(s, 11, 21, 62, **kw)
+    with pytest.raises(KeyError, match='no rubric item 99'):
+        rubric.edit_item(s, 11, 21, 99, points=-1)
+    assert gs.writes() == []
+
+
+def test_edit_item_read_back_mismatch(gs, s, monkeypatch):
+    monkeypatch.setattr(gs, 'update', lambda url, body, c, q: Resp(url, 200,
+                                                                   '{}'))
+    with pytest.raises(GradescopeError, match='reads back'):
+        rubric.edit_item(s, 11, 21, 62, points=-5)
+
+
+def test_cli_rubric_edit(gs, cli, capsys):
+    args = ['rubric', 'edit', '11', '21', '62', '--points', '-5']
+    assert main(args) == 0
+    assert gs.writes() == []
+    out = capsys.readouterr().out
+    assert 'now  -4  Sign wrong.' in out and 'new  -5  Sign wrong.' in out
+    assert main(args + ['--apply']) == 0
+    assert 'read back and verified' in capsys.readouterr().out
+    assert gs.state['items'][1]['weight'] == '5.0'
+    assert main(['rubric', 'edit', '11', '21', '99', '--text', 'x']) == 1
+    assert 'no rubric item 99' in capsys.readouterr().err
+    assert main(['rubric', 'edit', '11', '21', '62']) == 1
+    assert 'give --text' in capsys.readouterr().err

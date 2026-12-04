@@ -16,8 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .assignment import Question, RubricItem, load
-from .session import Session
+from .assignment import Assignment, Question, RubricItem, load
+from .session import GradescopeError, Session
 
 
 def points_to_weight(points: float, scoring_type: Optional[str]) -> float:
@@ -53,6 +53,56 @@ def update_items(s: Session, course_id: int, question_id: int, changes: dict[int
 def delete_items(s: Session, course_id: int, question_id: int, item_ids: list[int]) -> None:
     s.write('DELETE', _q(course_id, question_id, 'rubric/delete_entries'),
             {'rubric_item_ids': list(item_ids)})
+
+
+def find_item(a: Assignment, item_id: int) -> tuple[Question, RubricItem]:
+    """Return the question holding a rubric item, and the item.
+
+    Raises:
+        KeyError: no question of the assignment has this item
+    """
+    for q in a.walk():
+        for it in q.items:
+            if it.id == int(item_id):
+                return q, it
+    raise KeyError(f'assignment {a.id} has no rubric item {item_id}')
+
+
+def edit_item(s: Session, course_id: int, assignment_id: int, item_id: int,
+              description: Optional[str] = None,
+              points: Optional[float] = None) -> RubricItem:
+    """Change one rubric item's text or points, then read it back.
+
+    Args:
+        description (str | None): new text; None keeps it
+        points (float | None): new signed points (-8 takes off 8),
+            converted with the question's scoring type; None keeps them
+
+    Returns:
+        item (RubricItem): as read back
+
+    Raises:
+        KeyError: the assignment has no such item
+        ValueError: neither change given, or an empty description
+        GradescopeError: the item reads back otherwise
+    """
+    if description is None and points is None:
+        raise ValueError('give a new description, new points, or both')
+    if description is not None and not description.strip():
+        raise ValueError('new description is empty')
+    q, it = find_item(load(s, course_id, assignment_id), item_id)
+    want = (it.description if description is None else description,
+            it.weight if points is None
+            else points_to_weight(points, q.scoring_type))
+    if (it.description, it.weight) == want:
+        return it
+    update_items(s, course_id, q.id, {it.id: {'description': want[0],
+                                              'weight': want[1]}})
+    _, got = find_item(load(s, course_id, assignment_id), item_id)
+    if (got.description, got.weight) != want:
+        raise GradescopeError(f'rubric item {item_id} reads back as '
+                              f'{(got.description, got.weight)}, not {want}')
+    return got
 
 
 # ---- pushing a spec -----------------------------------------------------------
