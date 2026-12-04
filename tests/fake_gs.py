@@ -74,7 +74,8 @@ def default_state():
         'next_id': 1000,
         'batches': [],          # {id, assignment, filename, pages}
         'submissions': [],      # {id, assignment, batch_id, user_ids}
-        'roster_users': [{'id': 501, 'name': 'Ada Lovelace', 'email': 'ada@x.edu', 'sid': '001', 'role': 'student'}],
+        'roster_users': [{'id': 501, 'name': 'Ada Lovelace', 'email': 'ada@x.edu', 'sid': '001', 'role': 'student'},
+                         {'id': 502, 'name': 'Grace Hopper', 'email': 'Grace@X.edu', 'sid': '002', 'role': 'student'}],
         'roster_csv': 'First Name,Last Name,SID,Email,Role\nAda,Lovelace,001,ada@x.edu,Student\n',
     }
 
@@ -131,6 +132,7 @@ class FakeGradescope:
             (r'/courses/(\d+)/assignments/(\d+)/submission_batches/(\d+)', ('GET', self.one_batch)),
             (r'/courses/(\d+)/assignments/(\d+)/submissions', ('GET', self.submissions)),
             (r'/courses/(\d+)/assignments/(\d+)/submissions/(\d+)/identify', ('PATCH', self.identify)),
+            (r'/courses/(\d+)/assignments/(\d+)/submissions/(\d+)/detach_name', ('PATCH', self.detach)),
             (r'/courses/(\d+)/questions/(\d+)/rubric_items', ('POST', self.create_item)),
             (r'/courses/(\d+)/questions/(\d+)/rubric/update_entries', ('PATCH', self.update)),
             (r'/courses/(\d+)/questions/(\d+)/rubric/delete_entries', ('DELETE', self.delete)),
@@ -396,14 +398,25 @@ class FakeGradescope:
         page_no = int((urlparse(url).query.split('page=') + ['1'])[1].split('&')[0])
         subs = [x for x in self.state['submissions'] if x['assignment'] == int(aid)] if page_no == 1 else []
         det = {str(x['id']): {'id': x['id'], 'batch_id': x['batch_id'], 'active_user_ids': x['user_ids'],
-                              'ownership_created_automatically': False, 'graded': False,
+                              'ownership_created_automatically': x.get('automatic', False),
+                              'graded': False,
                               'grading_progress': 0.0} for x in subs}
         return Resp(url, 200, json.dumps({'submissions': list(det.values()), 'detailed_submissions': det}))
 
     def identify(self, url, body, cid, aid, sid):
+        """Add the user to the owners, so a rematch needs detach_name first."""
+        if self.state.get('ignore_identify'):
+            return Resp(url, 200, '{}')
         for x in self.state['submissions']:
             if x['id'] == int(sid):
-                x['user_ids'] = [int(body['assignment_submission[user_id]'])]
+                x['user_ids'] = x['user_ids'] + [int(body['assignment_submission[user_id]'])]
+                x['automatic'] = False
+        return Resp(url, 200, '{}')
+
+    def detach(self, url, body, cid, aid, sid):
+        for x in self.state['submissions']:
+            if x['id'] == int(sid):
+                x['user_ids'] = []
         return Resp(url, 200, '{}')
 
     def writes(self):

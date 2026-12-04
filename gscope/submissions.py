@@ -5,11 +5,14 @@
     PATCH /courses/<c>/assignments/<a>/submissions/<s>/identify     assignment_submission[user_id]
     PATCH /courses/<c>/assignments/<a>/submissions/<s>/detach_name
 
-Gradescope matches scans to the roster on its own, from the outline's name and
-SID regions; ``identify`` fixes the ones it could not.
+Gradescope matches scans to the roster on its own, from the outline's name
+and SID regions; identify fixes the ones it could not.  plan_matches and
+apply_matches do a list of fixes with checks and a read-back, naming each
+student by user id, email or SID, never by name.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -84,3 +87,179 @@ def roster_users(s: Session, course_id: int, assignment_id: int) -> list[dict]:
     """Roster with Gradescope user ids (id, name, email, sid, role), as Manage Scans sees it."""
     d = _json(s, f'/courses/{course_id}/assignments/{assignment_id}/submission_batches')
     return d.get('roster', [])
+
+
+# ---- matching by plan ---------------------------------------------------
+
+def find_student(roster: list[dict], key) -> dict:
+    """Find the one roster user a key names.  Never matches by name.
+
+    Args:
+        roster (list[dict]): rows of roster_users, {id, name, email, sid,
+            role}
+        key (int | str): a Gradescope user id (an int, or all digits), an
+            email (holds '@', any case), or 'sid:' and a student id
+
+    Returns:
+        user (dict): the roster row
+
+    Raises:
+        ValueError: no user, or more than one, has that id, email or SID
+    """
+    text = str(key).strip()
+    if text.lower().startswith('sid:'):
+        want = text[4:].strip()
+        hits = [u for u in roster if str(u.get('sid') or '').strip() == want]
+        what = f'SID {want!r}'
+    elif '@' in text:
+        hits = [u for u in roster
+                if str(u.get('email') or '').strip().lower() == text.lower()]
+        what = f'email {text!r}'
+    elif text.isdigit():
+        hits = [u for u in roster if str(u.get('id')) == text]
+        what = f'user id {text}'
+    else:
+        raise ValueError(f'{key!r} is not a user id, an email or sid:SID')
+    if len(hits) != 1:
+        raise ValueError(f'{len(hits)} roster users have {what}')
+    return hits[0]
+
+
+@dataclass
+class Match:
+    """One planned match of a submission to a roster user.
+
+    Attributes:
+        submission_id (int): the assignment submission
+        user (dict): the roster row, {id, name, email, sid, role}
+        current (list[int]): user ids the submission holds now
+    """
+    submission_id: int
+    user: dict
+    current: list[int]
+
+    @property
+    def done(self) -> bool:
+        """True when the submission already holds exactly this user."""
+        return self.current == [self.user['id']]
+
+
+def read_match_plan(path) -> list[tuple[int, object]]:
+    """Read a match plan: a JSON list of {submission, student}.
+
+    student is any key find_student takes: a user id, an email, or
+    'sid:' and a student id.
+
+    Returns:
+        pairs (list[tuple[int, object]]): (submission id, student key)
+
+    Raises:
+        ValueError: not a list of objects with both keys
+    """
+    with open(path, encoding='utf-8') as f:
+        d = json.load(f)
+    if not isinstance(d, list):
+        raise ValueError(f'{path}: want a JSON list of '
+                         '{"submission": ID, "student": KEY}')
+    out = []
+    for n, e in enumerate(d):
+        if not isinstance(e, dict) or 'submission' not in e \
+                or 'student' not in e:
+            raise ValueError(f'{path}: entry {n} needs "submission" and '
+                             f'"student", got {e!r}')
+        out.append((int(e['submission']), e['student']))
+    return out
+
+
+def plan_matches(s: Session, course_id: int, assignment_id: int,
+                 pairs: list[tuple[int, object]],
+                 replace: bool = False) -> list[Match]:
+    """Resolve students and check each match can be made; write nothing.
+
+    Args:
+        pairs (list[tuple[int, object]]): (submission id, student key), see
+            find_student
+        replace (bool): allow taking a submission off the student it is
+            matched to now
+
+    Returns:
+        plan (list[Match]): one per pair, in order
+
+    Raises:
+        ValueError: every problem at once: a submission not in the
+            assignment or listed twice, a student not found or given twice,
+            a student who already has another submission here, or (without
+            replace) a submission matched to someone else
+    """
+    subs = {x.id: x for x in list_all(s, course_id, assignment_id)}
+    roster = roster_users(s, course_id, assignment_id)
+    bad, out = [], []
+    sids = [int(p[0]) for p in pairs]
+    uids = []
+    for sub_id, key in pairs:
+        sub_id = int(sub_id)
+        x = subs.get(sub_id)
+        if x is None:
+            bad.append(f'submission {sub_id} is not in assignment '
+                       f'{assignment_id}')
+        if sids.count(sub_id) > 1:
+            bad.append(f'submission {sub_id} is listed '
+                       f'{sids.count(sub_id)} times')
+        try:
+            u = find_student(roster, key)
+        except ValueError as e:
+            bad.append(f'submission {sub_id}: {e}')
+            continue
+        uids.append(u['id'])
+        if x is None:
+            continue
+        m = Match(sub_id, u, list(x.user_ids))
+        others = [y.id for y in subs.values()
+                  if y.id != sub_id and u['id'] in y.user_ids]
+        if others:
+            bad.append(f'{u.get("name")} (user {u["id"]}) already has '
+                       f'submission {others[0]}; detach it first')
+        if m.current and not m.done and not replace:
+            bad.append(f'submission {sub_id} is matched to user '
+                       f'{m.current}; pass replace to rematch it')
+        out.append(m)
+    for uid in dict.fromkeys(uids):
+        if uids.count(uid) > 1:
+            bad.append(f'user {uid} is given {uids.count(uid)} times')
+    if bad:
+        raise ValueError('refusing to match:\n  '
+                         + '\n  '.join(dict.fromkeys(bad)))
+    return out
+
+
+def apply_matches(s: Session, course_id: int, assignment_id: int,
+                  plan: list[Match]) -> list[Submission]:
+    """Make the planned matches, then read the submissions back.
+
+    A submission matched to someone else is detached first.  Matches
+    already in place are skipped.
+
+    Returns:
+        submissions (list[Submission]): the planned ones, as read back
+
+    Raises:
+        GradescopeError: a submission does not hold exactly its planned
+            user on read-back
+    """
+    for m in plan:
+        if m.done:
+            continue
+        if m.current:
+            detach(s, course_id, assignment_id, m.submission_id)
+        identify(s, course_id, assignment_id, m.submission_id, m.user['id'])
+    live = {x.id: x for x in list_all(s, course_id, assignment_id)}
+    bad = []
+    for m in plan:
+        x = live.get(m.submission_id)
+        got = x.user_ids if x else 'nothing (submission gone)'
+        if got != [m.user['id']]:
+            bad.append(f'submission {m.submission_id} holds {got}, '
+                       f'not [{m.user["id"]}]')
+    if bad:
+        raise GradescopeError('matches did not take: ' + '; '.join(bad))
+    return [live[m.submission_id] for m in plan]

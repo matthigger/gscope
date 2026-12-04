@@ -237,13 +237,44 @@ def cmd_scans_upload(args):
 
 def cmd_submissions(args):
     s = _session(args)
-    subs = submissions.list_all(s, args.course, args.assignment)
+    subs = sorted(submissions.list_all(s, args.course, args.assignment),
+                  key=lambda x: x.id)
+    if args.json:
+        keep = ('id', 'batch_id', 'user_ids', 'automatic', 'graded',
+                'grading_progress')
+        print(json.dumps([{k: getattr(x, k) for k in keep} for x in subs],
+                         indent=1))
+        return
     un = [x for x in subs if not x.matched]
     auto = sum(1 for x in subs if x.matched and x.automatic)
     print(f'{len(subs)} submissions: {len(subs) - len(un)} matched ({auto} automatically), '
           f'{len(un)} unmatched')
     for x in un:
         print(f'  unmatched submission {x.id} (batch {x.batch_id})')
+
+
+def _describe_match(m) -> str:
+    u = m.user
+    who = f"{u['id']} {u.get('name') or ''} <{u.get('email') or ''}>"
+    now = ('already' if m.done else
+           f'now user {m.current}' if m.current else 'now unmatched')
+    return f'submission {m.submission_id} -> {who}  ({now})'
+
+
+def cmd_submissions_match(args):
+    s = _session(args)
+    pairs = submissions.read_match_plan(args.plan)
+    plan = submissions.plan_matches(s, args.course, args.assignment, pairs,
+                                    replace=args.replace)
+    for m in plan:
+        print(_describe_match(m))
+    todo = [m for m in plan if not m.done]
+    if not args.apply:
+        print(f'\ndry run: would match {len(todo)} submissions; '
+              'rerun with --apply')
+        return
+    submissions.apply_matches(s, args.course, args.assignment, plan)
+    print(f'\nmatched {len(todo)} submissions; read back and verified')
 
 
 def cmd_setup(args):
@@ -395,10 +426,25 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('--apply', action='store_true')
     a.set_defaults(func=cmd_scans_upload)
 
-    a = sub.add_parser('submissions', help='how many submissions are matched to students')
+    g = sub.add_parser('submissions', help='list submissions, or match them '
+                       'to students').add_subparsers(dest='mcmd', required=True)
+    a = g.add_parser('list', help='how many submissions are matched to '
+                     'students (also: gscope submissions COURSE ASSIGNMENT)')
     a.add_argument('course', type=int)
     a.add_argument('assignment', type=int)
+    a.add_argument('--json', action='store_true',
+                   help='every submission as JSON, in id order')
     a.set_defaults(func=cmd_submissions)
+    a = g.add_parser('match', help='match submissions to students from a '
+                     'plan (dry run unless --apply)')
+    a.add_argument('course', type=int)
+    a.add_argument('assignment', type=int)
+    a.add_argument('plan', help='JSON list of {"submission": ID, "student": '
+                   'USER_ID | EMAIL | "sid:SID"}')
+    a.add_argument('--replace', action='store_true',
+                   help='rematch submissions matched to someone else')
+    a.add_argument('--apply', action='store_true')
+    a.set_defaults(func=cmd_submissions_match)
 
     a = sub.add_parser('setup', help='create, outline, score, rubric and upload a quiz from one file')
     a.add_argument('setup', help='setup JSON (see gscope.setup)')
@@ -419,8 +465,18 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _submissions_list_default(argv: list[str]) -> list[str]:
+    """Read "submissions COURSE ASSIGNMENT" as "submissions list ..."."""
+    if 'submissions' in argv:
+        i = argv.index('submissions') + 1
+        if i < len(argv) and argv[i].isdigit():
+            argv = argv[:i] + ['list'] + argv[i:]
+    return argv
+
+
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(_submissions_list_default(argv))
     try:
         args.func(args)
     except AuthError as e:

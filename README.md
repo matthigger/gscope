@@ -74,7 +74,8 @@ cookie stops working.  Accounts with a Gradescope password can also use
     gscope outline push COURSE ASSIGNMENT OUTLINE.json [--replace] [--apply]
     gscope scans list COURSE ASSIGNMENT
     gscope scans upload COURSE ASSIGNMENT SCAN.pdf... [--apply]
-    gscope submissions COURSE ASSIGNMENT   # who is matched, who is not
+    gscope submissions list COURSE ASSIGNMENT [--json]   # who is matched, who is not
+    gscope submissions match COURSE ASSIGNMENT PLAN.json [--replace] [--apply]
     gscope setup SETUP.json [--steps create,outline,scoring,rubric,scans] [--apply]
     gscope roster COURSE [-o roster.csv]
     gscope scores COURSE ASSIGNMENT [-o scores.csv]
@@ -186,12 +187,35 @@ graders see work that continued on the back.  Check the guess with
 the setup file when it is wrong.
 
 Gradescope splits uploaded scans by the template's page count, and matches
-them to students from the name and SID boxes.  `gscope submissions` lists the
-ones it could not match; fix those in Manage Submissions.
+them to students from the name and SID boxes.  `gscope submissions list`
+lists the ones it could not match; fix those in Manage Submissions, or with
+`gscope submissions match` (below).
 
 New questions start with a 0-point "Correct" item.  `rubric push` replaces it,
 and the scoring step removes it from question groups (whose parts hold the
 rubric).
+
+### Matching submissions to students
+
+`gscope submissions match` takes a plan, a JSON list of submission ids and
+the student each belongs to:
+
+```json
+[{"submission": 4379571880, "student": "ada@example.edu"},
+ {"submission": 4379571881, "student": "sid:001234567"},
+ {"submission": 4379571882, "student": 5021234}]
+```
+
+A student is a Gradescope user id, an email, or `sid:` and a student id,
+looked up in the roster; never a name.  The plan is refused whole if a
+submission is not in the assignment, a student is not on the roster or is
+given twice, or a student already has another submission.  A submission
+matched to someone else is refused unless you pass `--replace`, which
+detaches it first.  After `--apply` it reads the submissions back and
+checks each holds its student.
+
+`gscope submissions list --json` prints every submission (id, batch,
+user ids, whether Gradescope matched it, graded) in id order.
 
 ### Signs
 
