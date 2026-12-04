@@ -128,8 +128,8 @@ def test_read_match_plan(tmp_path):
 
 # ---- cli ----------------------------------------------------------------
 
-def test_cli_submissions_list_old_form_and_json(gs, cli, capsys):
-    assert main(['submissions', '11', '21']) == 0
+def test_cli_submissions_list_and_json(gs, cli, capsys):
+    assert main(['submissions', 'list', '11', '21']) == 0
     assert '2 submissions: 1 matched (1 automatically), 1 unmatched' in \
         capsys.readouterr().out
     assert main(['submissions', 'list', '11', '21', '--json']) == 0
@@ -155,3 +155,9 @@ def test_cli_submissions_match(gs, cli, tmp_path, capsys):
     p.write_text(json.dumps([{'submission': 702, 'student': 501}]))
     assert main(['submissions', 'match', '11', '21', str(p), '--apply']) == 1
     assert 'already has submission 701' in capsys.readouterr().err
+
+
+def test_cli_submissions_needs_a_verb(cli, capsys):
+    with pytest.raises(SystemExit):
+        main(['submissions', '11', '21'])
+    assert "invalid choice: '11'" in capsys.readouterr().err

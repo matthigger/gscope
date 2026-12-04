@@ -210,8 +210,9 @@ rubric).
 when Gradescope leaves an upload unsplit, gscope confirms all its pages as
 one submission (Manage Scans' Confirm), keeping Gradescope's suggested page
 rotations, and it stops if Gradescope split a PDF into more than one.
-`--match STUDENT` also matches that one PDF to a student (as in a plan,
-below), after checking the student has no submission yet.  From Python,
+`--match STUDENT` also matches that one PDF to a student (written as in a
+plan, below), after checking the student has no submission yet.  `--match`
+implies `--one-submission`.  From Python,
 `scans.confirm_split(s, course, assignment, batch, groups)` confirms any
 split, one list of page indices per submission.
 
@@ -226,8 +227,9 @@ the student each belongs to:
  {"submission": 123456782, "student": 5021234}]
 ```
 
-A student is a Gradescope user id, an email, or `sid:` and a student id,
-looked up in the roster; never a name.  The plan is refused whole if a
+A student is a Gradescope user id, an email, or a student id written with
+the `sid:` prefix (`sid:001234567`), looked up in the roster; never a name.
+A bare number is always read as a user id.  The plan is refused whole if a
 submission is not in the assignment, a student is not on the roster or is
 given twice, or a student already has another submission.  A submission
 matched to someone else is refused unless you pass `--replace`, which

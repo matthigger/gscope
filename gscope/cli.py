@@ -573,7 +573,8 @@ def build_parser() -> argparse.ArgumentParser:
                         'if Gradescope left it unsplit')
     a.add_argument('--match', metavar='STUDENT',
                    help='match the one PDF to this student: a user id, an '
-                        'email or sid:SID (implies --one-submission)')
+                        'email, or a student id with the sid: prefix '
+                        '(sid:001234567).  Implies --one-submission.')
     a.add_argument('--apply', action='store_true')
     a.set_defaults(func=cmd_scans_upload)
 
@@ -581,7 +582,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help='list submissions, or match them to students')
     g = g.add_subparsers(dest='mcmd', required=True)
     a = g.add_parser('list', help='how many submissions are matched to '
-                     'students (also: gscope submissions COURSE ASSIGNMENT)')
+                     'students')
     a.add_argument('course', type=int)
     a.add_argument('assignment', type=int)
     a.add_argument('--json', action='store_true',
@@ -592,7 +593,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('course', type=int)
     a.add_argument('assignment', type=int)
     a.add_argument('plan', help='JSON list of {"submission": ID, "student": '
-                   'USER_ID | EMAIL | "sid:SID"}')
+                   'KEY}; KEY is a user id, an email, or a student id '
+                   'written with the sid: prefix ("sid:001234567")')
     a.add_argument('--replace', action='store_true',
                    help='rematch submissions matched to someone else')
     a.add_argument('--apply', action='store_true')
@@ -649,18 +651,8 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _submissions_list_default(argv: list[str]) -> list[str]:
-    """Read "submissions COURSE ASSIGNMENT" as "submissions list ..."."""
-    if 'submissions' in argv:
-        i = argv.index('submissions') + 1
-        if i < len(argv) and argv[i].isdigit():
-            argv = argv[:i] + ['list'] + argv[i:]
-    return argv
-
-
 def main(argv=None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
-    args = build_parser().parse_args(_submissions_list_default(argv))
+    args = build_parser().parse_args(argv)
     try:
         args.func(args)
     except AuthError as e:
