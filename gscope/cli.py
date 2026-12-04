@@ -91,6 +91,18 @@ def cmd_scores(args):
                open(args.output, 'w', newline='') if args.output else sys.stdout)
 
 
+def cmd_evaluations(args):
+    csvs = assignment.export_evaluations(_session(args), args.course,
+                                         args.assignment)
+    os.makedirs(args.output, exist_ok=True)
+    for name, rows in csvs.items():
+        path = os.path.join(args.output, name)
+        with open(path, 'w', newline='', encoding='utf-8') as f:
+            csv.writer(f).writerows(rows)
+        n = sum(1 for r in rows[1:] if len(r) > 1 and r[1].isdigit())
+        print(f'wrote {path}: {n} submissions')
+
+
 def _parts(text):
     """"i:7,ii:7,iii:6" -> [{"title": "i", "weight": 7}, ...]"""
     out = []
@@ -508,6 +520,14 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('course', type=int)
     a.add_argument('-o', '--output')
     a.set_defaults(func=cmd_roster)
+
+    a = sub.add_parser('evaluations', help="Export Evaluations: one csv per "
+                       'question (score, rubric items, adjustment, comments, '
+                       'grader)')
+    a.add_argument('course', type=int)
+    a.add_argument('assignment', type=int)
+    a.add_argument('-o', '--output', required=True, metavar='DIR')
+    a.set_defaults(func=cmd_evaluations)
 
     a = sub.add_parser('scores', help="an assignment's scores as csv")
     a.add_argument('course', type=int)

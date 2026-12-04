@@ -1,7 +1,10 @@
 """An assignment's questions, outline and rubric, read from its instructor pages."""
 from __future__ import annotations
 
+import csv
+import io
 import re
+import zipfile
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -379,3 +382,41 @@ def set_regrade_window(s: Session, course_id: int, assignment_id: int,
                               f' set, but {", ".join(changed)} changed too.  '
                               f'Restore by hand: {detail}')
     return got
+
+
+# ---- evaluations --------------------------------------------------------
+
+def export_evaluations(s: Session, course_id: int,
+                       assignment_id: int) -> dict[str, list[list[str]]]:
+    """Download Export Evaluations: one CSV per question, parsed into rows.
+
+    A CSV has a header row (Assignment Submission ID, Question Submission
+    ID, First Name, Last Name, SID, Email, Sections, Score, Submission
+    Time, one column per rubric item headed by its description,
+    Adjustment, Comments, Grader, Tags), a row per submission with 'true'
+    or 'false' under each item, then a blank row and footer rows (Point
+    Values, Rubric Numbers, Scoring Method).  Rows stay lists, as two items
+    may share a description.
+
+    Returns:
+        csvs (dict[str, list[list[str]]]): {file name: rows, header
+            first}, file names as in the export (e.g. '1.2_Title.csv'), in
+            the export's order
+    """
+    path = f'/courses/{course_id}/assignments/{assignment_id}' \
+        '/export_evaluations'
+    r = s.request('GET', path)
+    if r.status_code != 200:
+        raise GradescopeError(f'GET {path}: HTTP {r.status_code}')
+    try:
+        z = zipfile.ZipFile(io.BytesIO(r.content))
+    except zipfile.BadZipFile:
+        raise GradescopeError(f'GET {path}: not a zip file') from None
+    out = {}
+    with z:
+        for name in z.namelist():
+            if name.endswith('.csv'):
+                text = z.read(name).decode('utf-8-sig')
+                out[name.rsplit('/', 1)[-1]] = list(
+                    csv.reader(io.StringIO(text)))
+    return out

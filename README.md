@@ -79,6 +79,7 @@ cookie stops working.  Accounts with a Gradescope password can also use
     gscope setup SETUP.json [--steps create,outline,scoring,rubric,scans] [--apply]
     gscope roster COURSE [-o roster.csv]
     gscope scores COURSE ASSIGNMENT [-o scores.csv]
+    gscope evaluations COURSE ASSIGNMENT -o DIR   # Export Evaluations: a csv per question
 
 The ids are the numbers in Gradescope URLs: `/courses/COURSE/assignments/ASSIGNMENT`.
 `gscope questions` lists the question ids.

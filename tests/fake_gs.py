@@ -4,9 +4,12 @@ Pages are rendered from a small state dict the same way Gradescope ships them:
 JSON in data-react-props attributes plus a csrf-token meta tag.  Writes mutate
 the state, so a test can push a rubric and read it back.  All data is made up.
 """
+import csv
 import html
+import io
 import json
 import re
+import zipfile
 from urllib.parse import urlparse
 
 import requests
@@ -33,9 +36,9 @@ class Form(dict):
 
 
 class Resp:
-    def __init__(self, url, status=200, text='', history=(), headers=None):
+    def __init__(self, url, status=200, text='', history=(), headers=None, content=None):
         self.url, self.status_code, self.text = url, status, text
-        self.content = text.encode()
+        self.content = text.encode() if content is None else content
         self.history = list(history)
         self.headers = headers or {}
 
@@ -77,6 +80,10 @@ def default_state():
         'roster_users': [{'id': 501, 'name': 'Ada Lovelace', 'email': 'ada@x.edu', 'sid': '001', 'role': 'student'},
                          {'id': 502, 'name': 'Grace Hopper', 'email': 'Grace@X.edu', 'sid': '002', 'role': 'student'}],
         'roster_csv': 'First Name,Last Name,SID,Email,Role\nAda,Lovelace,001,ada@x.edu,Student\n',
+        # question submissions: {id: {question, submission, applied: [item ids],
+        #   points: str | None, comments: str | None, grader: user id | None, graded}}
+        'qsubs': {},
+        'me': 777,              # the logged-in user, who becomes the grader on a save
     }
 
 
@@ -135,6 +142,9 @@ class FakeGradescope:
             (r'/courses/(\d+)/assignments/(\d+)/submissions', ('GET', self.submissions)),
             (r'/courses/(\d+)/assignments/(\d+)/submissions/(\d+)/identify', ('PATCH', self.identify)),
             (r'/courses/(\d+)/assignments/(\d+)/submissions/(\d+)/detach_name', ('PATCH', self.detach)),
+            (r'/courses/(\d+)/assignments/(\d+)/export_evaluations', ('GET', self.export_evaluations)),
+            (r'/courses/(\d+)/questions/(\d+)/submissions/(\d+)/grade', ('GET', self.grade_page)),
+            (r'/courses/(\d+)/questions/(\d+)/submissions/(\d+)/save_grade', ('POST', self.save_grade)),
             (r'/courses/(\d+)/questions/(\d+)/rubric_items', ('POST', self.create_item)),
             (r'/courses/(\d+)/questions/(\d+)/rubric/update_entries', ('PATCH', self.update)),
             (r'/courses/(\d+)/questions/(\d+)/rubric/delete_entries', ('DELETE', self.delete)),
@@ -443,6 +453,101 @@ class FakeGradescope:
             if x['id'] == int(sid):
                 x['user_ids'] = []
         return Resp(url, 200, '{}')
+
+    # -- grading -----------------------------------------------------------------
+    def _question(self, qid):
+        for aid, a in self.state['assignments'].items():
+            for q in self._walk(a['questions']):
+                if q['id'] == int(qid):
+                    return aid, q
+        raise KeyError(qid)
+
+    def _score(self, g):
+        """Rubric score plus adjustment, floored at 0 and capped at full marks."""
+        _, q = self._question(g['question'])
+        full = float(q['weight'])
+        ws = [float(i['weight']) for i in self.state['items'] if i['id'] in g['applied']]
+        base = full - sum(ws) if q['scoring_type'] == 'negative' else sum(ws)
+        return max(0.0, min(full, base + float(g['points'] or 0)))
+
+    def grade_page(self, url, body, cid, qid, qsid):
+        g = self.state['qsubs'].get(int(qsid))
+        if g is None or g['question'] != int(qid):
+            return Resp(url, 404, page('Not Found'))
+        aid, q = self._question(qid)
+        items = [i for i in self.state['items'] if i['question_id'] == int(qid)]
+        ev = None if g.get('grader') is None else {
+            'points': g['points'], 'comments': g['comments'], 'user_id': g['grader'],
+            'autograded': False, 'question_submission_id': int(qsid), 'id': 5000 + int(qsid)}
+        props = {
+            'assignment': {'id': aid, 'title': self.state['assignments'][aid]['title']},
+            'question': {'id': q['id'], 'title': q['title'], 'weight': q['weight'],
+                         'scoring_type': q['scoring_type'], 'assignment_id': aid},
+            'submission': {'id': int(qsid), 'question_id': int(qid), 'graded': g['graded'],
+                           'assignment_submission_id': g['submission'],
+                           'score': f'{self._score(g):.1f}' if g['graded'] else None},
+            'evaluation': ev,
+            'rubric_items': [{**i, 'locked': False} for i in items],
+            'rubric_item_applications': {str(i): True for i in g['applied']},
+            'pages': [{'id': 900 + k, 'number': k + 1, 'url': f'https://s3.example/p{k + 1}.jpg'}
+                      for k in range(2)],
+            'urls': {'save_grade': f'/courses/{cid}/questions/{qid}/submissions/{qsid}/save_grade'}}
+        return Resp(url, 200, page('Grade Submission', {'sessionTimeoutMinutes': 60}, props))
+
+    def save_grade(self, url, body, cid, qid, qsid):
+        g = self.state['qsubs'][int(qsid)]
+        applied = set(g['applied'])
+        for iid, v in body['rubric_items'].items():
+            (applied.add if v['score'] == 'true' else applied.discard)(int(iid))
+        ev = body['question_submission_evaluation']
+        g.update(applied=sorted(applied), graded=True, grader=self.state['me'],
+                 points=None if ev['points'] is None else f"{float(ev['points']):.1f}",
+                 comments=ev['comments'])
+        if self.state.get('on_save'):
+            self.state['on_save'](g)
+        return Resp(url, 200, json.dumps({'score': self._score(g)}))
+
+    def export_evaluations(self, url, body, cid, aid):
+        """A zip of one CSV per leaf question, laid out as Gradescope's export."""
+        users = {u['id']: u for u in self.state['roster_users']}
+        owner = {x['id']: x['user_ids'] for x in self.state['submissions']}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w') as z:
+            z.writestr(f'TEST101_{aid}/', '')
+            for n, q in self._numbered(self.state['assignments'][int(aid)]['questions']):
+                if q.get('children'):
+                    continue
+                items = [i for i in self.state['items'] if i['question_id'] == q['id']]
+                out = io.StringIO()
+                w = csv.writer(out)
+                w.writerow(['Assignment Submission ID', 'Question Submission ID', 'First Name',
+                            'Last Name', 'SID', 'Email', 'Sections', 'Score', 'Submission Time']
+                           + [i['description'] for i in items]
+                           + ['Adjustment', 'Comments', 'Grader', 'Tags'])
+                for qsid, g in self.state['qsubs'].items():
+                    if g['question'] != q['id']:
+                        continue
+                    u = users.get((owner.get(g['submission']) or [None])[0], {})
+                    first, _, last = (u.get('name') or '').partition(' ')
+                    w.writerow([g['submission'], qsid, first, last, u.get('sid', ''),
+                                u.get('email', ''), '', self._score(g) if g['graded'] else '',
+                                '2026-10-01 10:00:00 -0400']
+                               + [str(i['id'] in g['applied']).lower() for i in items]
+                               + [g['points'] or '', g['comments'] or '',
+                                  'Tess Grader' if g.get('grader') else '', ''])
+                w.writerow([])
+                w.writerow(['Point Values'] + [''] * 8 + [i['weight'] for i in items])
+                w.writerow(['Rubric Numbers'] + [''] * 8 + [f'{n}.{k + 1}' for k in range(len(items))])
+                w.writerow(['Scoring Method', f"{q['scoring_type']} scoring"])
+                title = q['title'].replace(' ', '_')
+                z.writestr(f'TEST101_{aid}/{n}_{title}.csv', '\ufeff' + out.getvalue())
+        return Resp(url, 200, headers={'Content-Type': 'application/zip'}, content=buf.getvalue())
+
+    def _numbered(self, qs):
+        for i, q in enumerate(qs, 1):
+            yield str(i), q
+            for j, c in enumerate(q.get('children') or [], 1):
+                yield f'{i}.{j}', c
 
     def writes(self):
         return [c for c in self.calls if c[0] != 'GET']
