@@ -308,6 +308,8 @@ class FakeGradescope:
         """Rails update: fields present are saved; a dated assignment's date strings are
         read as sent, so leaving them out clears the dates."""
         a = self.state['assignments'][int(aid)]
+        if 'assignment[regrade_request_end_string]' in body:
+            return self.update_regrades(url, body, cid, aid)
         if not body.get('assignment[title]'):
             return Resp(url, 200, page('Assignment Settings'))
         if not self.state.get('ignore_title'):
@@ -323,6 +325,17 @@ class FakeGradescope:
         if self.state.get('on_patch'):
             self.state['on_patch'](a)
         return Resp(url, 302, '', headers={'Location': f'/courses/{cid}/assignments/{aid}/edit'})
+
+    def update_regrades(self, url, body, cid, aid):
+        """The Regrade Requests form: a checkbox plus the date pickers' strings."""
+        a = self.state['assignments'][int(aid)]
+        rg = a.setdefault('regrade', {'enabled': True, 'start': '', 'end': '2026-12-16T23:59'})
+        rg.update(enabled=body.get('assignment[regrades_enabled]') == '1',
+                  start=body.get('assignment[regrade_request_start_string]', ''),
+                  end=body['assignment[regrade_request_end_string]'])
+        if self.state.get('on_patch'):
+            self.state['on_patch'](a)
+        return Resp(url, 302, '', headers={'Location': f'/courses/{cid}/assignments/{aid}/regrade_requests'})
 
     def save_outline(self, url, body, cid, aid):
         a = self.state['assignments'][int(aid)]

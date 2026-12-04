@@ -137,6 +137,28 @@ def cmd_version_set(args):
           f'({len(v.assignment_ids)} assignments, read back)')
 
 
+def cmd_regrade_window(args):
+    assignment._check_window(args.start, args.end)
+    s = _session(args)
+    want = (True, args.start, args.end)
+    for aid in args.assignment:
+        on, start, end = assignment.regrade_window(s, args.course, aid)
+        now = f"{'on' if on else 'off'}, {start or '-'} to {end or '-'}"
+        if (on, start, end) == want:
+            print(f'{aid:>9}  already {now}')
+            continue
+        if not args.apply:
+            print(f"{aid:>9}  {now}  ->  on, {args.start or '-'} to "
+                  f"{args.end or '-'}")
+            continue
+        assignment.set_regrade_window(s, args.course, aid, args.end,
+                                      args.start)
+        print(f"{aid:>9}  set: on, {args.start or '-'} to {args.end or '-'}"
+              ' (read back; nothing else changed)')
+    if not args.apply:
+        print('\ndry run; rerun with --apply')
+
+
 def cmd_rename(args):
     s = _session(args)
     pairs = course.read_rename_map(args.map)
@@ -317,6 +339,19 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('assignment', type=int, nargs='+')
     a.add_argument('--apply', action='store_true')
     a.set_defaults(func=cmd_version_set)
+
+    a = g.add_parser('regrade-window',
+                     help='turn regrade requests on, with a start and end')
+    a.add_argument('course', type=int)
+    a.add_argument('assignment', type=int, nargs='+')
+    a.add_argument('--end', required=True, metavar='WHEN',
+                   help="YYYY-MM-DDTHH:MM in the course's time zone, "
+                        "or '' for none")
+    a.add_argument('--start', default='', metavar='WHEN',
+                   help='same form; default none (opens when grades are '
+                        'published)')
+    a.add_argument('--apply', action='store_true')
+    a.set_defaults(func=cmd_regrade_window)
 
     a = sub.add_parser('rename', help='retitle assignments from an old<TAB>new map (dry run unless --apply)')
     a.add_argument('course', type=int)

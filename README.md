@@ -67,6 +67,7 @@ cookie stops working.  Accounts with a Gradescope password can also use
     gscope assignment create COURSE TITLE TEMPLATE.pdf [--apply]
     gscope assignment delete COURSE ASSIGNMENT --confirm TITLE --apply
     gscope assignment version-set COURSE TITLE ASSIGNMENT... [--apply]
+    gscope assignment regrade-window COURSE ASSIGNMENT... --end WHEN [--start WHEN] [--apply]
     gscope rename COURSE MAP.tsv [--apply]
     gscope outline show COURSE ASSIGNMENT
     gscope outline guess TEMPLATE.pdf --parts "i:7,ii:7,iii:6" [-o OUTLINE.json]
@@ -138,6 +139,15 @@ Set, as the Assignments page does.  It refuses a title that is already a
 set, and any assignment that is not in the course or is already in a set.
 After creating the set it reads the Assignments page back and checks the
 members.
+
+### Regrade windows
+
+`gscope assignment regrade-window` turns regrade requests on for each
+assignment, with an end date and an optional start, written
+`YYYY-MM-DDTHH:MM` in the course's time zone.  A blank start opens requests
+when grades are published.  It resubmits the Regrade Requests form, reads the
+window back, and stops with an error if any other setting changed.
+Assignments whose window is already set are left alone.
 
 ### Setting up a scanned quiz
 

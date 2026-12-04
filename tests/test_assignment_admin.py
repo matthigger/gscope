@@ -67,3 +67,79 @@ def test_cli_version_set_dry_run_then_apply(gs, cli, capsys):
     assert main(['assignment', 'version-set', '11', 'quiz1_q1',
                  '21', '--apply']) == 1
     assert 'already' in capsys.readouterr().err
+
+
+# ---- regrade window ----------------------------------------------------
+
+def regrade_posts(gs):
+    return [c for c in gs.writes()
+            if 'assignment[regrade_request_end_string]' in (c[2] or {})]
+
+
+def test_set_regrade_window_resubmits_form_and_reads_back(gs, s):
+    assert assignment.regrade_window(s, 11, 21) == (
+        True, '', '2026-12-16T23:59')
+    got = assignment.set_regrade_window(s, 11, 21, '2026-12-20T23:59')
+    assert got == (True, '', '2026-12-20T23:59')
+    (call,) = regrade_posts(gs)
+    assert call[1] == '/courses/11/assignments/21'
+    pairs = call[2].pairs
+    assert ('_method', 'patch') in pairs
+    assert [v for k, v in pairs
+            if k == 'assignment[regrades_enabled]'] == ['0', '1']
+    assert ('assignment[regrade_request_start_string]', '') in pairs
+
+
+def test_set_regrade_window_turns_regrades_on(gs, s):
+    gs.state['assignments'][21]['regrade'] = {
+        'enabled': False, 'start': '', 'end': ''}
+    assert assignment.regrade_window(s, 11, 21) == (False, '', '')
+    got = assignment.set_regrade_window(s, 11, 21, '2026-12-20T23:59',
+                                        start='2026-12-10T08:00')
+    assert got == (True, '2026-12-10T08:00', '2026-12-20T23:59')
+
+
+def test_set_regrade_window_already_set_writes_nothing(gs, s):
+    assignment.set_regrade_window(s, 11, 21, '2026-12-16T23:59')
+    assert gs.writes() == []
+
+
+@pytest.mark.parametrize('start,end,msg', [
+    ('', '12/20/2026', 'not YYYY-MM-DDTHH:MM'),
+    ('2026-12-21T00:00', '2026-12-20T23:59', 'after end'),
+])
+def test_set_regrade_window_rejects_bad_dates(gs, s, start, end, msg):
+    with pytest.raises(ValueError, match=msg):
+        assignment.set_regrade_window(s, 11, 21, end, start)
+    assert gs.writes() == []
+
+
+@pytest.mark.parametrize('side_effect,match', [
+    (lambda a: a['regrade'].update(end='2026-12-16T23:59'), 'reads back'),
+    (lambda a: a.update(published=True), 'row changed too'),
+    (lambda a: a.update(title='other'), 'title changed too'),
+])
+def test_set_regrade_window_mismatch(gs, s, side_effect, match):
+    gs.state['on_patch'] = side_effect
+    with pytest.raises(GradescopeError, match=match):
+        assignment.set_regrade_window(s, 11, 21, '2026-12-20T23:59')
+
+
+def test_cli_regrade_window(gs, cli, capsys):
+    args = ['assignment', 'regrade-window', '11', '21', '22',
+            '--end', '2026-12-20T23:59']
+    assert main(args) == 0
+    assert gs.writes() == []
+    out = capsys.readouterr().out
+    assert '21  on, - to 2026-12-16T23:59  ->  on, - to 2026-12-20T23:59' \
+        in out
+    assert 'dry run' in out
+    assert main(args + ['--apply']) == 0
+    assert len(regrade_posts(gs)) == 2
+    assert 'read back' in capsys.readouterr().out
+    assert main(args + ['--apply']) == 0
+    assert len(regrade_posts(gs)) == 2
+    assert 'already on' in capsys.readouterr().out
+    assert main(['assignment', 'regrade-window', '11', '21',
+                 '--end', 'tomorrow']) == 1
+    assert 'not YYYY-MM-DDTHH:MM' in capsys.readouterr().err

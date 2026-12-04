@@ -290,3 +290,92 @@ def rename(s: Session, course_id: int, assignment_id: int, title: str,
         detail = '; '.join(f'{k}: {before[k]!r} -> {after[k]!r}' for k in changed)
         raise GradescopeError(f'rename assignment {assignment_id}: title changed, but so did '
                               f'{", ".join(changed)}.  Restore by hand: {detail}')
+
+
+# ---- regrade window ----------------------------------------------------
+
+_WHEN = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d')
+_REGRADES_ON = 'assignment[regrades_enabled]'
+
+
+def _check_window(start: str, end: str) -> None:
+    """Raise ValueError unless each date is blank or well formed, in order."""
+    for name, when in (('start', start), ('end', end)):
+        if when and not _WHEN.fullmatch(when):
+            raise ValueError(f'{name} {when!r} is not YYYY-MM-DDTHH:MM')
+    if start and end and start > end:
+        raise ValueError(f'start {start} is after end {end}')
+
+
+def regrade_window(s: Session, course_id: int,
+                   assignment_id: int) -> tuple[bool, str, str]:
+    """Read whether regrade requests are on, and their window.
+
+    Returns:
+        window (tuple[bool, str, str]): (enabled, start, end); dates as
+            'YYYY-MM-DDTHH:MM' in the course's time zone, '' when unset
+    """
+    reg = s.page(f'/courses/{course_id}/assignments/{assignment_id}'
+                 '/regrade_requests')
+    fields = reg.form(f'edit_assignment_{assignment_id}')
+    dates = dict(_REGRADE_DATE.findall(reg.html))
+    on = [v for k, v in fields if k == _REGRADES_ON][-1:] == ['1']
+    return on, dates.get('Start', ''), dates.get('End', '')
+
+
+def set_regrade_window(s: Session, course_id: int, assignment_id: int,
+                       end: str, start: str = '') -> tuple[bool, str, str]:
+    """Turn regrade requests on with this window; leave the rest alone.
+
+    Resubmits the Regrade Requests page's form (the PATCH its Save button
+    sends) with regrades on and the two date strings its date pickers add,
+    then reads the assignment back.  Does nothing if the window is already
+    set.
+
+    Args:
+        end (str): last moment requests are taken, 'YYYY-MM-DDTHH:MM' in
+            the course's time zone; '' for no end
+        start (str): first moment, same form; '' for no start (requests
+            open when grades are published)
+
+    Returns:
+        window (tuple[bool, str, str]): (enabled, start, end), read back
+
+    Raises:
+        ValueError: a date not in that form, or start after end
+        GradescopeError: Gradescope refused, the window reads back
+            otherwise, or any other setting, date or the publish state
+            changed
+    """
+    _check_window(start, end)
+    want = (True, start, end)
+    base = f'/courses/{course_id}/assignments/{assignment_id}'
+    if regrade_window(s, course_id, assignment_id) == want:
+        return want
+    before = settings(s, course_id, assignment_id)
+    reg = s.page(f'{base}/regrade_requests')
+    data = [f for f in reg.form(f'edit_assignment_{assignment_id}')
+            if f[0] != _REGRADES_ON]
+    data += [(_REGRADES_ON, '0'), (_REGRADES_ON, '1'),
+             ('assignment[regrade_request_start_string]', start),
+             ('assignment[regrade_request_end_string]', end)]
+    r = s.request('POST', base, data=data,
+                  headers={'Referer': s.url(f'{base}/regrade_requests')},
+                  allow_redirects=False)
+    if r.status_code >= 400:
+        raise GradescopeError(f'regrade window of assignment {assignment_id}'
+                              f': HTTP {r.status_code}')
+    got = regrade_window(s, course_id, assignment_id)
+    if got != want:
+        raise GradescopeError(f'regrade window of assignment {assignment_id}'
+                              f' reads back as {got}, not {want}')
+    after = settings(s, course_id, assignment_id)
+    changed = [k for k in ('title', 'form', 'dates', 'row')
+               if before[k] != after[k]]
+    if changed:
+        detail = '; '.join(f'{k}: {before[k]!r} -> {after[k]!r}'
+                           for k in changed)
+        raise GradescopeError(f'regrade window of assignment {assignment_id}'
+                              f' set, but {", ".join(changed)} changed too.  '
+                              f'Restore by hand: {detail}')
+    return got
