@@ -7,4 +7,4 @@
 __version__ = '0.3.0'
 
 from .session import AuthError, GradescopeError, Page, Session  # noqa: E402,F401
-from . import assignment, course, rubric, spec  # noqa: E402,F401
+from . import assignment, course, grading, rubric, spec  # noqa: E402,F401

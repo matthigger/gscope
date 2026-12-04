@@ -1,9 +1,10 @@
 """Evaluation exports, reading and saving grades, and rubric item edits."""
 import csv
+import json
 
 import pytest
 
-from gscope import GradescopeError, Session, assignment
+from gscope import GradescopeError, Session, assignment, grading
 from gscope.cli import main
 
 from fake_gs import FakeGradescope, Resp
@@ -131,3 +132,122 @@ def test_cli_evaluations_refuses_to_write_outside_dir(cli, tmp_path,
     assert main(['evaluations', '11', '21', '-o', str(out)]) == 1
     assert 'refusing to write' in capsys.readouterr().err
     assert list(tmp_path.rglob('*.csv')) == []
+
+
+# ---- reading and saving grades ------------------------------------------
+
+def saves(gs):
+    return [c for c in gs.writes() if c[1].endswith('/save_grade')]
+
+
+def test_read_grade(s):
+    g = grading.read(s, 11, 31, 801)
+    assert (g.id, g.question_id, g.submission_id) == (801, 31, 701)
+    assert (g.graded, g.score, g.applied, g.grader_id) == (
+        True, 16.0, [62], 778)
+    assert (g.points, g.comment, g.scoring_type) == (
+        None, None, 'negative')
+    assert [i.id for i in g.rubric] == [61, 62, 63]
+    assert g.pages[0] == {'number': 1, 'url': 'https://s3.example/p1.jpg'}
+    u = grading.read(s, 11, 31, 802)
+    assert (u.graded, u.score, u.applied, u.grader_id) == (
+        False, None, [], None)
+
+
+def test_read_unknown_qsub(s):
+    with pytest.raises(GradescopeError, match='HTTP 404'):
+        grading.read(s, 11, 31, 999)
+
+
+def test_save_items_only_sends_every_item_and_keeps_the_rest(gs, s):
+    gs.state['qsubs'][801].update(points='1.0', comments='see page 2')
+    g = grading.read(s, 11, 31, 801)
+    got = grading.save(s, 11, 31, 801, items=[63], expect=g)
+    (call,) = saves(gs)
+    assert call[2] == {
+        'rubric_items': {'61': {'score': 'false'}, '62': {'score': 'false'},
+                         '63': {'score': 'true'}},
+        'question_submission_evaluation': {'points': 1.0,
+                                           'comments': 'see page 2'}}
+    assert call[3]['Referer'].endswith('/submissions/801/grade')
+    assert (got.applied, got.points, got.comment, got.score) == (
+        [63], 1.0, 'see page 2', 13.0)
+    assert got.grader_id == 777
+
+
+def test_save_narrow_payload_matches_items_only_grading(gs, s):
+    grading.save(s, 11, 31, 802, items=[61])
+    (call,) = saves(gs)
+    assert call[2]['question_submission_evaluation'] == {
+        'points': None, 'comments': None}
+    assert grading.read(s, 11, 31, 802).score == 20.0
+
+
+def test_save_adjustment_and_comment(gs, s):
+    got = grading.save(s, 11, 31, 802, items=[], points=-2.5,
+                       comment='Units missing.')
+    assert (got.applied, got.points, got.comment, got.score) == (
+        [], -2.5, 'Units missing.', 17.5)
+    got = grading.save(s, 11, 31, 802, points=0, comment='')
+    assert (got.points or 0, got.comment or '') == (0, '')
+    assert len(saves(gs)) == 2
+
+
+def test_save_nothing_to_change_writes_nothing(gs, s):
+    g = grading.save(s, 11, 31, 801, items=[62])
+    assert gs.writes() == [] and g.score == 16.0
+
+
+def test_save_marks_an_ungraded_submission_graded(gs, s):
+    assert grading.save(s, 11, 31, 802).graded
+    assert len(saves(gs)) == 1
+
+
+def test_save_refuses_when_grade_changed_since_read(gs, s):
+    g = grading.read(s, 11, 31, 801)
+    gs.state['qsubs'][801]['applied'] = [63]
+    with pytest.raises(ValueError, match='changed since it was read'):
+        grading.save(s, 11, 31, 801, items=[61], expect=g)
+    assert gs.writes() == []
+
+
+def test_save_refuses_unknown_items(gs, s):
+    with pytest.raises(ValueError, match='no rubric items \\[99\\]'):
+        grading.save(s, 11, 31, 801, items=[62, 99])
+    assert gs.writes() == []
+
+
+def test_save_read_back_mismatch(gs, s):
+    gs.state['on_save'] = lambda g: g.update(comments=None)
+    with pytest.raises(GradescopeError, match='reads back'):
+        grading.save(s, 11, 31, 801, comment='Check step 2.')
+
+
+def test_cli_grade_show(cli, capsys):
+    assert main(['grade', 'show', '11', '31', '801']) == 0
+    out = capsys.readouterr().out
+    assert '801 (question 31, submission 701): 16 pts, grader 778' in out
+    assert '[x] 62  -4  Sign wrong.' in out and '[ ] 63  -8' in out
+    assert main(['grade', 'show', '11', '31', '801', '--json']) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert d['applied'] == [62] and d['rubric'][1]['id'] == 62
+
+
+def test_cli_grade_save(gs, cli, capsys):
+    args = ['grade', 'save', '11', '31', '801', '--items', '61',
+            '--comment', 'Nice.']
+    assert main(args) == 0
+    assert gs.writes() == []
+    out = capsys.readouterr().out
+    assert 'save:' in out and 'comment: Nice.' in out and 'dry run' in out
+    assert main(args + ['--apply']) == 0
+    assert 'saved: 20 pts (read back)' in capsys.readouterr().out
+    assert main(args + ['--apply']) == 0
+    assert 'already saved' in capsys.readouterr().out
+    assert len(saves(gs)) == 1
+    assert main(['grade', 'save', '11', '31', '801', '--items', '',
+                 '--apply']) == 0
+    assert grading.read(Session(http=gs), 11, 31, 801).applied == []
+    assert main(['grade', 'save', '11', '31', '801', '--items', '5',
+                 '--apply']) == 1
+    assert 'no rubric items [5]' in capsys.readouterr().err

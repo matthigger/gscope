@@ -80,6 +80,8 @@ cookie stops working.  Accounts with a Gradescope password can also use
     gscope roster COURSE [-o roster.csv]
     gscope scores COURSE ASSIGNMENT [-o scores.csv]
     gscope evaluations COURSE ASSIGNMENT -o DIR   # Export Evaluations: a csv per question
+    gscope grade show COURSE QUESTION QSUB [--json]
+    gscope grade save COURSE QUESTION QSUB [--items IDS] [--points P] [--comment TEXT] [--apply]
 
 The ids are the numbers in Gradescope URLs: `/courses/COURSE/assignments/ASSIGNMENT`.
 `gscope questions` lists the question ids.
@@ -229,6 +231,16 @@ checks each holds its student.
 `gscope submissions list --json` prints every submission (id, batch,
 user ids, whether Gradescope matched it, graded) in id order.
 
+### Grades
+
+A grade is one question submission's rubric items, a point adjustment and a
+comment.  The question submission ids are in the Question Submission ID
+column of `gscope evaluations`.  `gscope grade show` prints the grade;
+`gscope grade save` sets what you pass and keeps the rest: `--items` lists
+every item to apply (the others come off; `''` for none), `--points 0` clears
+the adjustment and `--comment ''` the comment.  It saves only if the grade
+has not changed since it was shown, then reads it back.
+
 ### Signs
 
 Specs write points the way a rubric reads: `-8` takes off 8 and `+2` adds 2.
@@ -240,7 +252,7 @@ type, and `rubric show` converts back.
 ## Python
 
 ```python
-from gscope import Session, assignment, rubric
+from gscope import Session, assignment, grading, rubric
 
 s = Session.from_cookie_file('~/.config/gscope/cookie')
 a = assignment.load(s, course_id, assignment_id)
@@ -250,7 +262,15 @@ for q in a.walk():
 item = rubric.create_item(s, course_id, question_id, 'Wrong sign', weight=2)
 rubric.update_items(s, course_id, question_id, {item.id: {'weight': 3}})
 rubric.delete_items(s, course_id, question_id, [item.id])
+
+g = grading.read(s, course_id, question_id, qsub_id)
+grading.save(s, course_id, question_id, qsub_id, items=[item.id], expect=g)
+grading.save(s, course_id, question_id, qsub_id, points=-1, comment='Units.')
 ```
+
+`save` refuses (`ValueError`) when the live grade no longer matches
+`expect`, and raises `GradescopeError` when the grade does not read back as
+saved.
 
 ## Status
 
@@ -261,7 +281,8 @@ rubric.delete_items(s, course_id, question_id, [item.id])
 | Rubric items: create, update, delete, push spec | done |
 | Creating and deleting assignments, outline editing, uploading scans, matching | done |
 | Renaming assignments | done |
-| Applying grades from a reviewed file | planned |
+| Version sets, regrade windows, one-submission scans, matching by plan | done |
+| Evaluation export, reading and saving grades | done |
 | `gscope-cli[pset]`: outlines and rubrics from [pset](https://github.com/matthigger/pset) LaTeX problems | reserved, not built |
 
 ## Related work

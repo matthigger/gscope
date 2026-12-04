@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import getpass
 import json
 import os
 import sys
 
-from . import __version__, assignment, course, login, outline, rubric, scans, setup, spec, submissions
+from . import (__version__, assignment, course, grading, login, outline,
+               rubric, scans, setup, spec, submissions)
 from .session import AuthError, GradescopeError, Session
 
 
@@ -341,6 +343,51 @@ def cmd_submissions_match(args):
     print(f'\nmatched {len(todo)} submissions; read back and verified')
 
 
+def _grade_lines(g) -> list[str]:
+    score = 'ungraded' if not g.graded else (
+        'graded' if g.score is None else f'{g.score:g} pts')
+    by = f', grader {g.grader_id}' if g.grader_id else ''
+    out = [f'question submission {g.id} (question {g.question_id}, '
+           f'submission {g.submission_id}): {score}{by}']
+    for it in g.rubric:
+        mark = 'x' if it.id in g.applied else ' '
+        pts = rubric.weight_to_points(it.weight, g.scoring_type)
+        out.append(f'  [{mark}] {it.id}  {pts:+g}  {it.description[:70]}')
+    if g.points:
+        out.append(f'  adjustment {g.points:+g}')
+    if g.comment:
+        out.append(f'  comment: {g.comment}')
+    return out
+
+
+def cmd_grade_show(args):
+    g = grading.read(_session(args), args.course, args.question, args.qsub)
+    if args.json:
+        print(json.dumps(dataclasses.asdict(g), indent=1, ensure_ascii=False))
+    else:
+        print('\n'.join(_grade_lines(g)))
+
+
+def cmd_grade_save(args):
+    s = _session(args)
+    items = None
+    if args.items is not None:
+        items = [int(x) for x in args.items.split(',') if x.strip()]
+    live = grading.read(s, args.course, args.question, args.qsub)
+    want = grading.plan(live, items, args.points, args.comment)
+    print('now:\n' + '\n'.join(_grade_lines(live)))
+    print('save:\n' + '\n'.join(_grade_lines(want)))
+    if want.state() == live.state():
+        print('\nalready saved; nothing to do')
+        return
+    if not args.apply:
+        print('\ndry run; rerun with --apply')
+        return
+    got = grading.save(s, args.course, args.question, args.qsub, items,
+                       args.points, args.comment, expect=live)
+    print(f'\nsaved: {got.score:g} pts (read back)')
+
+
 def cmd_setup(args):
     qs = setup.QuizSetup.load(args.setup)
     steps = tuple(args.steps.split(',')) if args.steps else setup.STEPS
@@ -515,6 +562,30 @@ def build_parser() -> argparse.ArgumentParser:
                    help='rematch submissions matched to someone else')
     a.add_argument('--apply', action='store_true')
     a.set_defaults(func=cmd_submissions_match)
+
+    g = sub.add_parser('grade', help="read or save one question "
+                       "submission's grade").add_subparsers(dest='gcmd',
+                                                            required=True)
+    a = g.add_parser('show', help='rubric items applied, adjustment, '
+                     'comment, score and grader')
+    a.add_argument('course', type=int)
+    a.add_argument('question', type=int)
+    a.add_argument('qsub', type=int, help='question submission id')
+    a.add_argument('--json', action='store_true')
+    a.set_defaults(func=cmd_grade_show)
+    a = g.add_parser('save', help='set the items, adjustment or comment '
+                     '(dry run unless --apply); what is not given is kept')
+    a.add_argument('course', type=int)
+    a.add_argument('question', type=int)
+    a.add_argument('qsub', type=int, help='question submission id')
+    a.add_argument('--items', metavar='IDS',
+                   help="comma list of rubric item ids to apply, all others "
+                        "off; '' for none")
+    a.add_argument('--points', type=float,
+                   help='point adjustment, e.g. -1.5; 0 clears it')
+    a.add_argument('--comment', help="the comment; '' clears it")
+    a.add_argument('--apply', action='store_true')
+    a.set_defaults(func=cmd_grade_save)
 
     a = sub.add_parser('setup', help='create, outline, score, rubric and upload a quiz from one file')
     a.add_argument('setup', help='setup JSON (see gscope.setup)')
