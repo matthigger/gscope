@@ -11,3 +11,6 @@ build/
 .env
 *.csv
 specs/
+
+# Claude Code worktrees and settings
+.claude/
