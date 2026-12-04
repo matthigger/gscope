@@ -105,7 +105,9 @@ def test_rename_raises_when_anything_else_changes(gs, s, side_effect, what):
 def test_assignment_table_includes_version_set_members(s):
     infos, sets = course.assignment_table(s, 11)
     assert 23 in [a.id for a in infos]
-    assert 23 not in [a.id for a in course.assignments(s, 11)]
+    # assignments() lists what the dashboard leaves out, so setup and
+    # rubric title lookups see version-set members too.
+    assert [a.id for a in course.assignments(s, 11)] == [a.id for a in infos]
     assert [(v.id, v.title, v.assignment_ids) for v in sets] == [(41, 'quiz0_q1', [23])]
 
 

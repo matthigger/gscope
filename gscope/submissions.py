@@ -69,7 +69,10 @@ def matching_status(s: Session, course_id: int, assignment_id: int) -> float:
 
 
 def identify(s: Session, course_id: int, assignment_id: int, submission_id: int, user_id: int) -> None:
-    """Assign an unmatched submission to a roster user (ids from course.roster_users)."""
+    """Match a submission to a roster user (ids from course.roster_users).
+
+    On a submission that is already matched, the user replaces its owner.
+    """
     r = s.request('PATCH', f'{_base(course_id, assignment_id)}/{submission_id}/identify',
                   data={'assignment_submission[user_id]': str(user_id)},
                   headers={'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest',

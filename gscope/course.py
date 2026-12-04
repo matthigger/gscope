@@ -87,17 +87,20 @@ def _info(row: dict) -> AssignmentInfo:
 
 
 def assignments(s: Session, course_id: int) -> list[AssignmentInfo]:
-    """The course dashboard's assignment table."""
-    d = s.page(f'/courses/{course_id}').find_props('table_data')
-    return [_info(row) for row in d['table_data'] if row.get('type') == 'assignment']
+    """Return every assignment in the course, version-set members included.
+
+    Read from the Assignments page: the course dashboard leaves out older
+    assignments, version-set members and some online assignments.
+    """
+    return assignment_table(s, course_id)[0]
 
 
 def table_rows(s: Session, course_id: int) -> list[dict]:
     """Return the raw rows of the course's Assignments page.
 
-    That page lists every assignment, version-set members included; the
-    dashboard (assignments) can leave older ones out.  Rows have type
-    "assignment" or "assignment_container"; a member carries container_id.
+    That page lists every assignment, version-set members included.  Rows
+    have type "assignment" or "assignment_container"; a member carries
+    container_id.
     """
     return s.page(f'/courses/{course_id}/assignments').find_props('table_data')['table_data']
 

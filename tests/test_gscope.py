@@ -73,7 +73,9 @@ def test_courses_and_assignments(s):
     cs = course.courses(s)
     assert [(c.id, c.shortname) for c in cs] == [(11, 'TEST101 Fall')]
     asg = course.assignments(s, 11)
-    assert [(a.id, a.title, a.total_points) for a in asg] == [(21, 'quiz1a_q1', 20.0), (22, 'quiz1a_q2', 20.0)]
+    assert [(a.id, a.title) for a in asg] == [
+        (21, 'quiz1a_q1'), (22, 'quiz1a_q2'), (23, 'quiz0b_q1'), (24, 'hw1_survey')]
+    assert asg[0].total_points == 20.0
 
 
 def test_roster(s):

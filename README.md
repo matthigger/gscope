@@ -148,7 +148,7 @@ state changed.
 Set, as the Assignments page does.  It refuses a title that is already a
 set, and any assignment that is not in the course or is already in a set.
 After creating the set it reads the Assignments page back and checks the
-members.
+members.  Deleting every member assignment removes the set.
 
 ### Regrade windows
 
@@ -164,7 +164,8 @@ Assignments whose window is already set are left alone.
 `gscope setup` takes one JSON file and does everything a scanned quiz needs
 before grading starts: it creates an "Exam / Quiz" assignment per template,
 saves each outline, sets the scoring type, pushes the rubric, uploads the scans,
-and reports which submissions still need matching to a student.
+and reports which submissions still need matching to a student.  New
+assignments start unpublished, so students see nothing until you publish.
 
 ```json
 {"course_id": 123456,
