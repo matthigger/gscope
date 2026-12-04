@@ -3,7 +3,7 @@
     POST   /courses/<c>/assignments/<a>/submission_batches      multipart, one field: file
     GET    /courses/<c>/assignments/<a>/submission_batches      every batch, as JSON
     GET    /courses/<c>/assignments/<a>/submission_batches/<b>  one batch, as JSON
-    POST   /courses/<c>/assignments/<a>/submission_batches/<b>/create_submissions
+    POST   .../submission_batches/<b>/create_submissions
     DELETE /courses/<c>/assignments/<a>/submission_batches/<b>?batch_updated_at=...
 
 Gradescope splits each upload into submissions by itself, using the length of

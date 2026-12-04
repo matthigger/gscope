@@ -278,7 +278,7 @@ def cmd_scans_upload(args):
     if one and args.no_wait:
         raise ValueError('--one-submission waits for each upload; '
                          'drop --no-wait')
-    user = None
+    user = s = None
     if args.match is not None:
         s = _session(args)
         user = _student_without_submission(s, args.course, args.assignment,
@@ -289,7 +289,7 @@ def cmd_scans_upload(args):
         print(f'dry run: would upload {len(args.pdf)} file(s){what}{who} to '
               f'assignment {args.assignment}; rerun with --apply')
         return
-    s = _session(args)
+    s = s or _session(args)
     bs = [scans.upload(s, args.course, args.assignment, p) for p in args.pdf]
     print(f'uploaded {len(bs)} file(s)')
     if args.no_wait:
@@ -405,7 +405,7 @@ def cmd_grade_save(args):
         return
     got = grading.save(s, args.course, args.question, args.qsub, items,
                        args.points, args.comment, expect=live)
-    print(f'\nsaved: {got.score:g} pts (read back)')
+    print('\nsaved; read back:\n' + '\n'.join(_grade_lines(got)))
 
 
 def cmd_setup(args):
@@ -464,7 +464,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('assignment', type=int)
     a.set_defaults(func=cmd_questions)
 
-    r = sub.add_parser('rubric', help='show, push or edit rubrics').add_subparsers(dest='rcmd', required=True)
+    r = sub.add_parser('rubric', help='show, push or edit rubrics')
+    r = r.add_subparsers(dest='rcmd', required=True)
     a = r.add_parser('show', help="print an assignment's rubric items, as signed points")
     a.add_argument('course', type=int)
     a.add_argument('assignment', type=int)
@@ -490,7 +491,10 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('-o', '--output')
     a.set_defaults(func=cmd_rubric_to_json)
 
-    g = sub.add_parser('assignment', help='create, delete or group assignments').add_subparsers(dest='acmd', required=True)
+    g = sub.add_parser('assignment',
+                       help='create, delete or group assignments, or set '
+                            'their regrade windows')
+    g = g.add_subparsers(dest='acmd', required=True)
     a = g.add_parser('create', help='create an "Exam / Quiz" assignment from a template PDF')
     a.add_argument('course', type=int)
     a.add_argument('title')
@@ -573,8 +577,9 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('--apply', action='store_true')
     a.set_defaults(func=cmd_scans_upload)
 
-    g = sub.add_parser('submissions', help='list submissions, or match them '
-                       'to students').add_subparsers(dest='mcmd', required=True)
+    g = sub.add_parser('submissions',
+                       help='list submissions, or match them to students')
+    g = g.add_subparsers(dest='mcmd', required=True)
     a = g.add_parser('list', help='how many submissions are matched to '
                      'students (also: gscope submissions COURSE ASSIGNMENT)')
     a.add_argument('course', type=int)

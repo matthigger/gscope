@@ -241,7 +241,8 @@ def test_cli_grade_save(gs, cli, capsys):
     out = capsys.readouterr().out
     assert 'save:' in out and 'comment: Nice.' in out and 'dry run' in out
     assert main(args + ['--apply']) == 0
-    assert 'saved: 20 pts (read back)' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'saved; read back:' in out and ': 20 pts, grader 777' in out
     assert main(args + ['--apply']) == 0
     assert 'already saved' in capsys.readouterr().out
     assert len(saves(gs)) == 1

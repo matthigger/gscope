@@ -36,7 +36,8 @@ class Form(dict):
 
 
 class Resp:
-    def __init__(self, url, status=200, text='', history=(), headers=None, content=None):
+    def __init__(self, url, status=200, text='', history=(), headers=None,
+                 content=None):
         self.url, self.status_code, self.text = url, status, text
         self.content = text.encode() if content is None else content
         self.history = list(history)
@@ -80,10 +81,11 @@ def default_state():
         'roster_users': [{'id': 501, 'name': 'Ada Lovelace', 'email': 'ada@x.edu', 'sid': '001', 'role': 'student'},
                          {'id': 502, 'name': 'Grace Hopper', 'email': 'Grace@X.edu', 'sid': '002', 'role': 'student'}],
         'roster_csv': 'First Name,Last Name,SID,Email,Role\nAda,Lovelace,001,ada@x.edu,Student\n',
-        # question submissions: {id: {question, submission, applied: [item ids],
-        #   points: str | None, comments: str | None, grader: user id | None, graded}}
+        # Question submissions: {id: {question, submission, applied (item
+        # ids), points (str | None), comments, grader (user id | None),
+        # graded}}.  A save makes 'me', the logged-in user, the grader.
         'qsubs': {},
-        'me': 777,              # the logged-in user, who becomes the grader on a save
+        'me': 777,
     }
 
 
@@ -299,10 +301,13 @@ class FakeGradescope:
 
     def create_container(self, url, body, cid):
         """JSON only: a form-encoded body 422s, as on Gradescope."""
-        if not isinstance(body, dict) or not isinstance(body.get('assignment_ids'), list):
-            return Resp(url, 422, '{"error":"assignment_ids is not a valid array"}')
+        ids = body.get('assignment_ids') if isinstance(body, dict) else None
+        if not isinstance(ids, list):
+            return Resp(url, 422,
+                        '{"error":"assignment_ids is not a valid array"}')
         k = self._new_id()
-        self.state['containers'][k] = {'course': int(cid), 'title': body['title']}
+        self.state['containers'][k] = {'course': int(cid),
+                                       'title': body['title']}
         ids = body['assignment_ids']
         if self.state.get('on_container'):
             ids = self.state['on_container'](ids)
@@ -341,15 +346,17 @@ class FakeGradescope:
         return Resp(url, 302, '', headers={'Location': f'/courses/{cid}/assignments/{aid}/edit'})
 
     def update_regrades(self, url, body, cid, aid):
-        """The Regrade Requests form: a checkbox plus the date pickers' strings."""
+        """The Regrade Requests form: a checkbox plus two date strings."""
         a = self.state['assignments'][int(aid)]
-        rg = a.setdefault('regrade', {'enabled': True, 'start': '', 'end': '2026-12-16T23:59'})
+        rg = a.setdefault('regrade', {'enabled': True, 'start': '',
+                                      'end': '2026-12-16T23:59'})
+        field = 'assignment[regrade_request_{}_string]'.format
         rg.update(enabled=body.get('assignment[regrades_enabled]') == '1',
-                  start=body.get('assignment[regrade_request_start_string]', ''),
-                  end=body['assignment[regrade_request_end_string]'])
+                  start=body.get(field('start'), ''), end=body[field('end')])
         if self.state.get('on_patch'):
             self.state['on_patch'](a)
-        return Resp(url, 302, '', headers={'Location': f'/courses/{cid}/assignments/{aid}/regrade_requests'})
+        back = f'/courses/{cid}/assignments/{aid}/regrade_requests'
+        return Resp(url, 302, '', headers={'Location': back})
 
     def save_outline(self, url, body, cid, aid):
         a = self.state['assignments'][int(aid)]
@@ -386,13 +393,16 @@ class FakeGradescope:
     def _batch_json(self, b):
         n = sum(1 for x in self.state['submissions'] if x['batch_id'] == b['id'])
         return {'id': b['id'], 'page_count': 4, 'complete_status': 'ready',
-                'status': 'was_automatically_split' if n else None, 'num_active_submissions': n,
-                'updated_at': b.get('updated_at', '2026-10-01T10:00:00.000-04:00'),
+                'status': 'was_automatically_split' if n else None,
+                'num_active_submissions': n,
+                'updated_at': '2026-10-01T10:00:00.000-04:00',
                 'suggested_page_indices': [[0, 1], [2, 3]],
                 'suggested_page_rotations': [[0, 0], [180, 0]],
-                'pdf_attachment': {'url': f"https://s3.example/uploads/{b['filename']}?X-Amz=1",
-                                   'filename': b['filename'],
-                                   'pages': [{'id': 900 + k, 'number': k + 1} for k in range(4)]}}
+                'pdf_attachment': {
+                    'url': f"https://s3.example/uploads/{b['filename']}?X-Amz=1",
+                    'filename': b['filename'],
+                    'pages': [{'id': 900 + k, 'number': k + 1}
+                              for k in range(4)]}}
 
     def batches(self, url, body, cid, aid):
         bs = [self._batch_json(b) for b in self.state['batches'] if b['assignment'] == int(aid)]
@@ -403,15 +413,16 @@ class FakeGradescope:
         return Resp(url, 200, json.dumps(self._batch_json(b)))
 
     def _add_submission(self, aid, bid):
-        """A new submission, matched to state['auto_match'] if set (the auto-matcher)."""
+        """Add a submission; state['auto_match'] plays the auto-matcher."""
         who = self.state.get('auto_match')
-        self.state['submissions'].append({'id': self._new_id(), 'assignment': int(aid),
-                                          'batch_id': bid, 'user_ids': [who] if who else [],
-                                          'automatic': bool(who)})
+        self.state['submissions'].append(
+            {'id': self._new_id(), 'assignment': int(aid), 'batch_id': bid,
+             'user_ids': [who] if who else [], 'automatic': bool(who)})
 
     def upload(self, url, body, cid, aid):
-        """Every fake scan splits into state['split_into'] sheets (default 2; 0 = unsplit)."""
-        b = {'id': self._new_id(), 'assignment': int(aid), 'filename': body['file'][0]}
+        """Split each scan into state['split_into'] sheets (2; 0 unsplit)."""
+        b = {'id': self._new_id(), 'assignment': int(aid),
+             'filename': body['file'][0]}
         self.state['batches'].append(b)
         for _ in range(self.state.get('split_into', 2)):
             self._add_submission(aid, b['id'])
@@ -422,9 +433,10 @@ class FakeGradescope:
         b = next(b for b in self.state['batches'] if b['id'] == int(bid))
         if body.get('batch_updated_at') != self._batch_json(b)['updated_at']:
             return Resp(url, 422, '{"error":"batch changed"}')
-        self.state.setdefault('page_infos', []).append(body['page_infos_list'])
+        groups = body['page_infos_list']
+        self.state.setdefault('page_infos', []).append(groups)
         made = []
-        for _ in body['page_infos_list'][:self.state.get('create_limit')]:
+        for _ in groups[:self.state.get('create_limit')]:
             self._add_submission(aid, b['id'])
             made.append({'id': self.state['submissions'][-1]['id']})
         return Resp(url, 200, json.dumps(made))
@@ -434,8 +446,7 @@ class FakeGradescope:
         subs = [x for x in self.state['submissions'] if x['assignment'] == int(aid)] if page_no == 1 else []
         det = {str(x['id']): {'id': x['id'], 'batch_id': x['batch_id'], 'active_user_ids': x['user_ids'],
                               'ownership_created_automatically': x.get('automatic', False),
-                              'graded': False,
-                              'grading_progress': 0.0} for x in subs}
+                              'graded': False, 'grading_progress': 0.0} for x in subs}
         return Resp(url, 200, json.dumps({'submissions': list(det.values()), 'detailed_submissions': det}))
 
     def identify(self, url, body, cid, aid, sid):
@@ -444,7 +455,8 @@ class FakeGradescope:
             return Resp(url, 200, '{}')
         for x in self.state['submissions']:
             if x['id'] == int(sid):
-                x['user_ids'] = x['user_ids'] + [int(body['assignment_submission[user_id]'])]
+                uid = int(body['assignment_submission[user_id]'])
+                x['user_ids'] = x['user_ids'] + [uid]
                 x['automatic'] = False
         return Resp(url, 200, '{}')
 
@@ -454,7 +466,7 @@ class FakeGradescope:
                 x['user_ids'] = []
         return Resp(url, 200, '{}')
 
-    # -- grading -----------------------------------------------------------------
+    # -- grading ---------------------------------------------------------
     def _question(self, qid):
         for aid, a in self.state['assignments'].items():
             for q in self._walk(a['questions']):
@@ -462,12 +474,17 @@ class FakeGradescope:
                     return aid, q
         raise KeyError(qid)
 
+    def _items(self, qid):
+        return [i for i in self.state['items'] if i['question_id'] == qid]
+
     def _score(self, g):
-        """Rubric score plus adjustment, floored at 0 and capped at full marks."""
+        """Rubric score plus adjustment, kept within 0 and full marks."""
         _, q = self._question(g['question'])
         full = float(q['weight'])
-        ws = [float(i['weight']) for i in self.state['items'] if i['id'] in g['applied']]
-        base = full - sum(ws) if q['scoring_type'] == 'negative' else sum(ws)
+        ws = [float(i['weight']) for i in self.state['items']
+              if i['id'] in g['applied']]
+        neg = q['scoring_type'] == 'negative'
+        base = full - sum(ws) if neg else sum(ws)
         return max(0.0, min(full, base + float(g['points'] or 0)))
 
     def grade_page(self, url, body, cid, qid, qsid):
@@ -475,73 +492,99 @@ class FakeGradescope:
         if g is None or g['question'] != int(qid):
             return Resp(url, 404, page('Not Found'))
         aid, q = self._question(qid)
-        items = [i for i in self.state['items'] if i['question_id'] == int(qid)]
-        ev = None if g.get('grader') is None else {
-            'points': g['points'], 'comments': g['comments'], 'user_id': g['grader'],
-            'autograded': False, 'question_submission_id': int(qsid), 'id': 5000 + int(qsid)}
+        ev = None
+        if g.get('grader') is not None:
+            ev = {'points': g['points'], 'comments': g['comments'],
+                  'user_id': g['grader'], 'autograded': False,
+                  'question_submission_id': int(qsid),
+                  'id': 5000 + int(qsid)}
+        score = f'{self._score(g):.1f}' if g['graded'] else None
+        save = f'/courses/{cid}/questions/{qid}/submissions/{qsid}/save_grade'
         props = {
-            'assignment': {'id': aid, 'title': self.state['assignments'][aid]['title']},
-            'question': {'id': q['id'], 'title': q['title'], 'weight': q['weight'],
-                         'scoring_type': q['scoring_type'], 'assignment_id': aid},
-            'submission': {'id': int(qsid), 'question_id': int(qid), 'graded': g['graded'],
-                           'assignment_submission_id': g['submission'],
-                           'score': f'{self._score(g):.1f}' if g['graded'] else None},
+            'assignment': {'id': aid,
+                           'title': self.state['assignments'][aid]['title']},
+            'question': {'id': q['id'], 'title': q['title'],
+                         'weight': q['weight'],
+                         'scoring_type': q['scoring_type'],
+                         'assignment_id': aid},
+            'submission': {'id': int(qsid), 'question_id': int(qid),
+                           'graded': g['graded'], 'score': score,
+                           'assignment_submission_id': g['submission']},
             'evaluation': ev,
-            'rubric_items': [{**i, 'locked': False} for i in items],
+            'rubric_items': [{**i, 'locked': False}
+                             for i in self._items(int(qid))],
             'rubric_item_applications': {str(i): True for i in g['applied']},
-            'pages': [{'id': 900 + k, 'number': k + 1, 'url': f'https://s3.example/p{k + 1}.jpg'}
+            'pages': [{'id': 900 + k, 'number': k + 1,
+                       'url': f'https://s3.example/p{k + 1}.jpg'}
                       for k in range(2)],
-            'urls': {'save_grade': f'/courses/{cid}/questions/{qid}/submissions/{qsid}/save_grade'}}
-        return Resp(url, 200, page('Grade Submission', {'sessionTimeoutMinutes': 60}, props))
+            'urls': {'save_grade': save}}
+        timeout = {'sessionTimeoutMinutes': 60}
+        return Resp(url, 200, page('Grade Submission', timeout, props))
 
     def save_grade(self, url, body, cid, qid, qsid):
         g = self.state['qsubs'][int(qsid)]
         applied = set(g['applied'])
         for iid, v in body['rubric_items'].items():
-            (applied.add if v['score'] == 'true' else applied.discard)(int(iid))
+            if v['score'] == 'true':
+                applied.add(int(iid))
+            else:
+                applied.discard(int(iid))
         ev = body['question_submission_evaluation']
-        g.update(applied=sorted(applied), graded=True, grader=self.state['me'],
-                 points=None if ev['points'] is None else f"{float(ev['points']):.1f}",
+        pts = None if ev['points'] is None else f"{float(ev['points']):.1f}"
+        g.update(applied=sorted(applied), graded=True,
+                 grader=self.state['me'], points=pts,
                  comments=ev['comments'])
         if self.state.get('on_save'):
             self.state['on_save'](g)
         return Resp(url, 200, json.dumps({'score': self._score(g)}))
 
-    def export_evaluations(self, url, body, cid, aid):
-        """A zip of one CSV per leaf question, laid out as Gradescope's export."""
+    def _eval_csv(self, n, q):
+        """One question's CSV, laid out as Gradescope's export."""
         users = {u['id']: u for u in self.state['roster_users']}
         owner = {x['id']: x['user_ids'] for x in self.state['submissions']}
+        items = self._items(q['id'])
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(['Assignment Submission ID', 'Question Submission ID',
+                    'First Name', 'Last Name', 'SID', 'Email', 'Sections',
+                    'Score', 'Submission Time']
+                   + [i['description'] for i in items]
+                   + ['Adjustment', 'Comments', 'Grader', 'Tags'])
+        for qsid, g in self.state['qsubs'].items():
+            if g['question'] != q['id']:
+                continue
+            uid = (owner.get(g['submission']) or [None])[0]
+            u = users.get(uid, {})
+            first, _, last = (u.get('name') or '').partition(' ')
+            score = self._score(g) if g['graded'] else ''
+            w.writerow([g['submission'], qsid, first, last,
+                        u.get('sid', ''), u.get('email', ''), '', score,
+                        '2026-10-01 10:00:00 -0400']
+                       + [str(i['id'] in g['applied']).lower()
+                          for i in items]
+                       + [g['points'] or '', g['comments'] or '',
+                          'Tess Grader' if g.get('grader') else '', ''])
+        pad = [''] * 8
+        w.writerow([])
+        w.writerow(['Point Values'] + pad + [i['weight'] for i in items])
+        w.writerow(['Rubric Numbers'] + pad
+                   + [f'{n}.{k + 1}' for k in range(len(items))])
+        w.writerow(['Scoring Method', f"{q['scoring_type']} scoring"])
+        return '\ufeff' + out.getvalue()
+
+    def export_evaluations(self, url, body, cid, aid):
+        """A zip of a folder holding one CSV per leaf question."""
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, 'w') as z:
             z.writestr(f'TEST101_{aid}/', '')
-            for n, q in self._numbered(self.state['assignments'][int(aid)]['questions']):
-                if q.get('children'):
-                    continue
-                items = [i for i in self.state['items'] if i['question_id'] == q['id']]
-                out = io.StringIO()
-                w = csv.writer(out)
-                w.writerow(['Assignment Submission ID', 'Question Submission ID', 'First Name',
-                            'Last Name', 'SID', 'Email', 'Sections', 'Score', 'Submission Time']
-                           + [i['description'] for i in items]
-                           + ['Adjustment', 'Comments', 'Grader', 'Tags'])
-                for qsid, g in self.state['qsubs'].items():
-                    if g['question'] != q['id']:
-                        continue
-                    u = users.get((owner.get(g['submission']) or [None])[0], {})
-                    first, _, last = (u.get('name') or '').partition(' ')
-                    w.writerow([g['submission'], qsid, first, last, u.get('sid', ''),
-                                u.get('email', ''), '', self._score(g) if g['graded'] else '',
-                                '2026-10-01 10:00:00 -0400']
-                               + [str(i['id'] in g['applied']).lower() for i in items]
-                               + [g['points'] or '', g['comments'] or '',
-                                  'Tess Grader' if g.get('grader') else '', ''])
-                w.writerow([])
-                w.writerow(['Point Values'] + [''] * 8 + [i['weight'] for i in items])
-                w.writerow(['Rubric Numbers'] + [''] * 8 + [f'{n}.{k + 1}' for k in range(len(items))])
-                w.writerow(['Scoring Method', f"{q['scoring_type']} scoring"])
-                title = q['title'].replace(' ', '_')
-                z.writestr(f'TEST101_{aid}/{n}_{title}.csv', '\ufeff' + out.getvalue())
-        return Resp(url, 200, headers={'Content-Type': 'application/zip'}, content=buf.getvalue())
+            qs = self.state['assignments'][int(aid)]['questions']
+            for n, q in self._numbered(qs):
+                if not q.get('children'):
+                    title = q['title'].replace(' ', '_')
+                    z.writestr(f'TEST101_{aid}/{n}_{title}.csv',
+                               self._eval_csv(n, q))
+        return Resp(url, 200, headers={'Content-Type': 'application/zip'},
+                    content=buf.getvalue())
 
     def _numbered(self, qs):
         for i, q in enumerate(qs, 1):

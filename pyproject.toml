@@ -1,7 +1,7 @@
 [project]
 name = "gscope-cli"
-version = "0.3.0"
-description = "Unofficial instructor-side Gradescope client: read outlines, push rubrics, from Python or the command line."
+version = "0.4.0"
+description = "Unofficial instructor-side Gradescope client: outlines, rubrics, scans, matching and grades, from Python or the command line."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

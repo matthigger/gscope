@@ -4,7 +4,9 @@ An unofficial, instructor-side Gradescope client for Python and the command
 line.  It reads courses, assignments, outlines and rubrics.  It also sets up
 scanned quizzes from one file: it creates the assignments, saves their outlines,
 pushes rubric items written once in a document, and uploads the scans, so
-graders can start without anyone clicking through each version.
+graders can start without anyone clicking through each version.  Afterwards
+it matches stray scans to students, exports evaluations, and reads and saves
+single grades.
 
     pip install gscope-cli
 
@@ -219,9 +221,9 @@ split, one list of page indices per submission.
 the student each belongs to:
 
 ```json
-[{"submission": 4379571880, "student": "ada@example.edu"},
- {"submission": 4379571881, "student": "sid:001234567"},
- {"submission": 4379571882, "student": 5021234}]
+[{"submission": 123456780, "student": "ada@example.edu"},
+ {"submission": 123456781, "student": "sid:001234567"},
+ {"submission": 123456782, "student": 5021234}]
 ```
 
 A student is a Gradescope user id, an email, or `sid:` and a student id,
