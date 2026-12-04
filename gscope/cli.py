@@ -218,10 +218,36 @@ def cmd_scans_list(args):
               f'{b.complete_status or ""} {b.status or ""}')
 
 
+def _student_without_submission(s, course_id: int, assignment_id: int,
+                                key) -> dict:
+    """Find a roster user who has no submission on the assignment yet."""
+    u = submissions.find_student(
+        submissions.roster_users(s, course_id, assignment_id), key)
+    have = [x.id for x in submissions.list_all(s, course_id, assignment_id)
+            if u['id'] in x.user_ids]
+    if have:
+        raise ValueError(f"{u.get('name')} (user {u['id']}) already has "
+                         f'submission {have[0]}')
+    return u
+
+
 def cmd_scans_upload(args):
+    one = args.one_submission or args.match is not None
+    if args.match is not None and len(args.pdf) != 1:
+        raise ValueError('--match takes exactly one PDF')
+    if one and args.no_wait:
+        raise ValueError('--one-submission waits for each upload; '
+                         'drop --no-wait')
+    user = None
+    if args.match is not None:
+        s = _session(args)
+        user = _student_without_submission(s, args.course, args.assignment,
+                                           args.match)
     if not args.apply:
-        print(f'dry run: would upload {len(args.pdf)} file(s) to assignment {args.assignment}; '
-              'rerun with --apply')
+        what = ' each as one submission' if one else ''
+        who = f' for {_who(user)}' if user else ''
+        print(f'dry run: would upload {len(args.pdf)} file(s){what}{who} to '
+              f'assignment {args.assignment}; rerun with --apply')
         return
     s = _session(args)
     bs = [scans.upload(s, args.course, args.assignment, p) for p in args.pdf]
@@ -231,8 +257,26 @@ def cmd_scans_upload(args):
     bs = scans.wait(s, args.course, args.assignment, [b.id for b in bs], timeout=args.timeout,
                     progress=lambda bb: print('  ' + ', '.join(f'{b.filename}: {b.complete_status}' for b in bb)))
     for b in bs:
+        if one and b.needs_manual_split:
+            b = scans.confirm_split(s, args.course, args.assignment, b.id)
+        elif one and b.num_submissions != 1:
+            raise GradescopeError(f'{b.filename}: Gradescope made '
+                                  f'{b.num_submissions} submissions, not '
+                                  '1; fix it in Manage Scans')
         note = 'split it by hand in Manage Scans' if b.needs_manual_split else ''
         print(f'{b.filename}: {b.num_submissions} submissions {note}')
+    if user is None:
+        return
+    b = bs[0]
+    subs = [x for x in submissions.list_all(s, args.course, args.assignment)
+            if x.batch_id == b.id]
+    if len(subs) != 1:
+        raise GradescopeError(f'{b.filename}: batch {b.id} has {len(subs)} '
+                              'submissions, not 1')
+    plan = submissions.plan_matches(s, args.course, args.assignment,
+                                    [(subs[0].id, user['id'])], replace=True)
+    submissions.apply_matches(s, args.course, args.assignment, plan)
+    print(f'submission {subs[0].id} -> {_who(user)}  (read back)')
 
 
 def cmd_submissions(args):
@@ -253,12 +297,14 @@ def cmd_submissions(args):
         print(f'  unmatched submission {x.id} (batch {x.batch_id})')
 
 
+def _who(u: dict) -> str:
+    return f"{u['id']} {u.get('name') or ''} <{u.get('email') or ''}>"
+
+
 def _describe_match(m) -> str:
-    u = m.user
-    who = f"{u['id']} {u.get('name') or ''} <{u.get('email') or ''}>"
     now = ('already' if m.done else
            f'now user {m.current}' if m.current else 'now unmatched')
-    return f'submission {m.submission_id} -> {who}  ({now})'
+    return f'submission {m.submission_id} -> {_who(m.user)}  ({now})'
 
 
 def cmd_submissions_match(args):
@@ -423,6 +469,12 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument('pdf', nargs='+')
     a.add_argument('--no-wait', action='store_true')
     a.add_argument('--timeout', type=float, default=1800)
+    a.add_argument('--one-submission', action='store_true',
+                   help='make each PDF one submission, confirming the split '
+                        'if Gradescope left it unsplit')
+    a.add_argument('--match', metavar='STUDENT',
+                   help='match the one PDF to this student: a user id, an '
+                        'email or sid:SID (implies --one-submission)')
     a.add_argument('--apply', action='store_true')
     a.set_defaults(func=cmd_scans_upload)
 

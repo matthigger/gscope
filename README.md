@@ -73,7 +73,7 @@ cookie stops working.  Accounts with a Gradescope password can also use
     gscope outline guess TEMPLATE.pdf --parts "i:7,ii:7,iii:6" [-o OUTLINE.json]
     gscope outline push COURSE ASSIGNMENT OUTLINE.json [--replace] [--apply]
     gscope scans list COURSE ASSIGNMENT
-    gscope scans upload COURSE ASSIGNMENT SCAN.pdf... [--apply]
+    gscope scans upload COURSE ASSIGNMENT SCAN.pdf... [--one-submission] [--match STUDENT] [--apply]
     gscope submissions list COURSE ASSIGNMENT [--json]   # who is matched, who is not
     gscope submissions match COURSE ASSIGNMENT PLAN.json [--replace] [--apply]
     gscope setup SETUP.json [--steps create,outline,scoring,rubric,scans] [--apply]
@@ -194,6 +194,17 @@ lists the ones it could not match; fix those in Manage Submissions, or with
 New questions start with a 0-point "Correct" item.  `rubric push` replaces it,
 and the scoring step removes it from question groups (whose parts hold the
 rubric).
+
+### One student's scan
+
+`gscope scans upload --one-submission` makes each PDF a single submission:
+when Gradescope leaves an upload unsplit, gscope confirms all its pages as
+one submission (Manage Scans' Confirm), keeping Gradescope's suggested page
+rotations, and it stops if Gradescope split a PDF into more than one.
+`--match STUDENT` also matches that one PDF to a student (as in a plan,
+below), after checking the student has no submission yet.  From Python,
+`scans.confirm_split(s, course, assignment, batch, groups)` confirms any
+split, one list of page indices per submission.
 
 ### Matching submissions to students
 

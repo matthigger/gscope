@@ -130,6 +130,8 @@ class FakeGradescope:
             (r'/courses/(\d+)/assignments/(\d+)/submission_batches', ('GET', self.batches)),
             (r'/courses/(\d+)/assignments/(\d+)/submission_batches', ('POST', self.upload)),
             (r'/courses/(\d+)/assignments/(\d+)/submission_batches/(\d+)', ('GET', self.one_batch)),
+            (r'/courses/(\d+)/assignments/(\d+)/submission_batches/(\d+)/create_submissions',
+             ('POST', self.create_submissions)),
             (r'/courses/(\d+)/assignments/(\d+)/submissions', ('GET', self.submissions)),
             (r'/courses/(\d+)/assignments/(\d+)/submissions/(\d+)/identify', ('PATCH', self.identify)),
             (r'/courses/(\d+)/assignments/(\d+)/submissions/(\d+)/detach_name', ('PATCH', self.detach)),
@@ -374,9 +376,13 @@ class FakeGradescope:
     def _batch_json(self, b):
         n = sum(1 for x in self.state['submissions'] if x['batch_id'] == b['id'])
         return {'id': b['id'], 'page_count': 4, 'complete_status': 'ready',
-                'status': 'was_automatically_split', 'num_active_submissions': n,
-                'updated_at': '2026-10-01T10:00:00.000-04:00',
-                'pdf_attachment': {'url': f"https://s3.example/uploads/{b['filename']}?X-Amz=1"}}
+                'status': 'was_automatically_split' if n else None, 'num_active_submissions': n,
+                'updated_at': b.get('updated_at', '2026-10-01T10:00:00.000-04:00'),
+                'suggested_page_indices': [[0, 1], [2, 3]],
+                'suggested_page_rotations': [[0, 0], [180, 0]],
+                'pdf_attachment': {'url': f"https://s3.example/uploads/{b['filename']}?X-Amz=1",
+                                   'filename': b['filename'],
+                                   'pages': [{'id': 900 + k, 'number': k + 1} for k in range(4)]}}
 
     def batches(self, url, body, cid, aid):
         bs = [self._batch_json(b) for b in self.state['batches'] if b['assignment'] == int(aid)]
@@ -386,13 +392,32 @@ class FakeGradescope:
         b = next(b for b in self.state['batches'] if b['id'] == int(bid))
         return Resp(url, 200, json.dumps(self._batch_json(b)))
 
+    def _add_submission(self, aid, bid):
+        """A new submission, matched to state['auto_match'] if set (the auto-matcher)."""
+        who = self.state.get('auto_match')
+        self.state['submissions'].append({'id': self._new_id(), 'assignment': int(aid),
+                                          'batch_id': bid, 'user_ids': [who] if who else [],
+                                          'automatic': bool(who)})
+
     def upload(self, url, body, cid, aid):
+        """Every fake scan splits into state['split_into'] sheets (default 2; 0 = unsplit)."""
         b = {'id': self._new_id(), 'assignment': int(aid), 'filename': body['file'][0]}
         self.state['batches'].append(b)
-        for _ in range(2):              # every fake scan splits into two sheets
-            self.state['submissions'].append({'id': self._new_id(), 'assignment': int(aid),
-                                              'batch_id': b['id'], 'user_ids': []})
+        for _ in range(self.state.get('split_into', 2)):
+            self._add_submission(aid, b['id'])
         return Resp(url, 200, json.dumps(self._batch_json(b)))
+
+    def create_submissions(self, url, body, cid, aid, bid):
+        """Manage Scans' Confirm: one submission per page group."""
+        b = next(b for b in self.state['batches'] if b['id'] == int(bid))
+        if body.get('batch_updated_at') != self._batch_json(b)['updated_at']:
+            return Resp(url, 422, '{"error":"batch changed"}')
+        self.state.setdefault('page_infos', []).append(body['page_infos_list'])
+        made = []
+        for _ in body['page_infos_list'][:self.state.get('create_limit')]:
+            self._add_submission(aid, b['id'])
+            made.append({'id': self.state['submissions'][-1]['id']})
+        return Resp(url, 200, json.dumps(made))
 
     def submissions(self, url, body, cid, aid):
         page_no = int((urlparse(url).query.split('page=') + ['1'])[1].split('&')[0])

@@ -3,12 +3,13 @@
     POST   /courses/<c>/assignments/<a>/submission_batches      multipart, one field: file
     GET    /courses/<c>/assignments/<a>/submission_batches      every batch, as JSON
     GET    /courses/<c>/assignments/<a>/submission_batches/<b>  one batch, as JSON
+    POST   /courses/<c>/assignments/<a>/submission_batches/<b>/create_submissions
     DELETE /courses/<c>/assignments/<a>/submission_batches/<b>?batch_updated_at=...
 
 Gradescope splits each upload into submissions by itself, using the length of
 the template, and matches them to students from the name and SID regions.
 A batch it cannot split confidently ends "ready" with no submissions; split it
-in the web page (Manage Scans).
+with confirm_split, or in the web page (Manage Scans).
 """
 from __future__ import annotations
 
@@ -105,3 +106,64 @@ def wait(s: Session, course_id: int, assignment_id: int, batch_ids: list[int],
 def delete(s: Session, course_id: int, assignment_id: int, b: Batch) -> None:
     """Delete a batch and the submissions made from it."""
     s.write('DELETE', f'{_base(course_id, assignment_id)}/{b.id}?batch_updated_at={b.updated_at}', None)
+
+
+def confirm_split(s: Session, course_id: int, assignment_id: int,
+                  batch_id: int, groups: Optional[list[list[int]]] = None
+                  ) -> Batch:
+    """Make submissions from a batch Gradescope left unsplit.
+
+    Sends what Manage Scans' Confirm button sends:
+
+        POST .../submission_batches/<b>/create_submissions
+        {page_infos_list: [[{number, deleted, rotation}, ...], ...],
+         batch_updated_at}
+
+    Each page keeps the rotation Gradescope suggested for it.  Pages in no
+    group belong to no submission.
+
+    Args:
+        groups (list[list[int]] | None): one list of 0-based page indices
+            per submission, in order; None makes every page one submission
+
+    Returns:
+        batch (Batch): the batch, read back
+
+    Raises:
+        ValueError: the batch is not ready or already has submissions, or
+            groups is empty, has an empty group, a page out of range or a
+            page in two groups
+        GradescopeError: Gradescope refused, or the batch reads back with
+            another number of submissions
+    """
+    base = _base(course_id, assignment_id)
+    d = _json(s, f'{base}/{batch_id}')
+    b = Batch.from_json(d)
+    if b.complete_status != 'ready' or b.num_submissions:
+        raise ValueError(f'batch {batch_id} is {b.complete_status!r} with '
+                         f'{b.num_submissions} submissions; only a ready '
+                         'batch with none can be split')
+    pages = (d.get('pdf_attachment') or {}).get('pages') or []
+    n = len(pages)
+    groups = [list(range(n))] if groups is None else [list(g) for g in groups]
+    flat = [i for g in groups for i in g]
+    if (not groups or not all(groups) or len(set(flat)) != len(flat)
+            or any(not 0 <= i < n for i in flat)):
+        raise ValueError(f'batch {batch_id} has {n} pages; groups {groups} '
+                         'must be non-empty lists of distinct indices '
+                         f'0..{n - 1}')
+    idx = [i for g in d.get('suggested_page_indices') or [] for i in g]
+    rot = [r for g in d.get('suggested_page_rotations') or [] for r in g]
+    turn = dict(zip(idx, rot)) if len(idx) == len(rot) else {}
+    body = {'page_infos_list': [[{'number': pages[i]['number'],
+                                  'deleted': False,
+                                  'rotation': turn.get(i, 0)} for i in g]
+                                for g in groups],
+            'batch_updated_at': d.get('updated_at')}
+    s.write('POST', f'{base}/{batch_id}/create_submissions', body,
+            referer=base)
+    after = batch(s, course_id, assignment_id, batch_id)
+    if after.num_submissions != len(groups):
+        raise GradescopeError(f'batch {batch_id}: {after.num_submissions} '
+                              f'submissions read back, not {len(groups)}')
+    return after
